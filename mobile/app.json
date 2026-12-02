@@ -28,6 +28,7 @@
       },
       "permissions": [
         "CAMERA",
+        "RECORD_AUDIO",
         "READ_MEDIA_IMAGES"
       ],
       "predictiveBackGestureEnabled": false

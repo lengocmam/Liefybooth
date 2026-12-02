@@ -1,55 +1,78 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   Pressable,
-  Image,
   Animated,
   ScrollView,
   Modal,
   Vibration,
   Alert,
+  AppState,
+  Platform,
 } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
-import { CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
+import { useRouter, useIsFocused } from 'expo-router';
+import {
+  CameraView,
+  useCameraPermissions,
+  useMicrophonePermissions,
+  type FocusMode,
+} from 'expo-camera';
 import { colors } from '../../core/theme/colors';
 import { theme } from '../../core/theme/theme';
 import { useBoothStore, PoseCategory } from '../../features/booth/hooks/useBoothStore';
-import { playShutterSound } from '../../features/booth/services/soundService';
+import {
+  playShutterSound,
+  playCountdownBeep,
+  triggerHaptic,
+} from '../../features/booth/services/soundService';
 import { useStudioStore } from '../../features/studio/hooks/useStudioStore';
-import { POSE_COLLECTIONS, PoseCollection } from '../../features/booth/constants/poseGuides';
+import { POSE_COLLECTIONS } from '../../features/booth/constants/poseGuides';
+
+const CAPTURE_QUALITY = 0.85;
+const CAPTURE_RETRY_QUALITY = 0.78;
+const CAPTURE_TIMEOUT_MS = 4500;
 
 export default function BoothCameraScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const isFocused = useIsFocused();
   const [permission, requestPermission] = useCameraPermissions();
   const [micPermission, requestMicPermission] = useMicrophonePermissions();
-  const cameraRef = useRef<any>(null);
+  const cameraRef = useRef<CameraView | null>(null);
 
-  const {
-    selectedBackdrop,
-    capturedPhotos,
-    addCapturedPhoto,
-    replacePhotoAtIndex,
-    resetPhotos,
-    retakeIndex,
-    setRetakeIndex,
-    shotInterval,
-    setShotInterval,
-    poseCategory,
-    setPoseCategory,
-    cameraFacing,
-    isMirrored,
-    soundEnabled,
-    activeCustomFrame,
-    frameColor,
-    toggleCameraFacing,
-    toggleMirror,
-    toggleSound,
-    setRecordedVideoUri,
-  } = useBoothStore();
+  // Zustand selectors tách riêng để hạn chế re-render CameraView không cần thiết
+  const selectedBackdrop = useBoothStore((s) => s.selectedBackdrop);
+  const capturedPhotos = useBoothStore((s) => s.capturedPhotos);
+  const addCapturedPhoto = useBoothStore((s) => s.addCapturedPhoto);
+  const replacePhotoAtIndex = useBoothStore((s) => s.replacePhotoAtIndex);
+  const resetPhotos = useBoothStore((s) => s.resetPhotos);
+  const retakeIndex = useBoothStore((s) => s.retakeIndex);
+  const setRetakeIndex = useBoothStore((s) => s.setRetakeIndex);
+  const shotInterval = useBoothStore((s) => s.shotInterval);
+  const setShotInterval = useBoothStore((s) => s.setShotInterval);
+  const poseCategory = useBoothStore((s) => s.poseCategory);
+  const setPoseCategory = useBoothStore((s) => s.setPoseCategory);
+  const cameraFacing = useBoothStore((s) => s.cameraFacing);
+  const isMirrored = useBoothStore((s) => s.isMirrored);
+  const soundEnabled = useBoothStore((s) => s.soundEnabled);
+  const activeCustomFrame = useBoothStore((s) => s.activeCustomFrame);
+  const frameColor = useBoothStore((s) => s.frameColor);
+  const toggleCameraFacing = useBoothStore((s) => s.toggleCameraFacing);
+  const toggleMirror = useBoothStore((s) => s.toggleMirror);
+  const toggleSound = useBoothStore((s) => s.toggleSound);
+  const setRecordedVideoUri = useBoothStore((s) => s.setRecordedVideoUri);
+
+  const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
+  const [isCameraReady, setIsCameraReady] = useState(false);
+  const isCameraReadyRef = useRef(false);
+  const isCapturingRef = useRef(false);
+  const [focusMode, setFocusMode] = useState<FocusMode>('off'); // 'off' = continuous autofocus
+  const focusResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
 
   const [currentShotIndex, setCurrentShotIndex] = useState(0); // 0, 1, 2, 3
   const [countdown, setCountdown] = useState<number | null>(null);
@@ -58,7 +81,7 @@ export default function BoothCameraScreen() {
   const [isRecordingVideo, setIsRecordingVideo] = useState(false);
   const [isStoppingVideo, setIsStoppingVideo] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
-  const recordingTimerRef = useRef<any>(null);
+  const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const [showPoseModal, setShowPoseModal] = useState(false);
   const [ringLightMode, setRingLightMode] = useState<'off' | 'white' | 'warm'>('off');
@@ -72,12 +95,64 @@ export default function BoothCameraScreen() {
   const isCancelledRef = useRef(false);
   const flashAnim = useRef(new Animated.Value(0)).current;
 
+  const isCameraActive = Boolean(permission?.granted && isFocused && isAppActive);
+
+  // Helper delay an toàn, tự động dọn dẹp timer khi unmount
+  const safeDelay = useCallback((ms: number) => {
+    return new Promise<void>((resolve) => {
+      const id = setTimeout(() => {
+        activeTimersRef.current.delete(id);
+        resolve();
+      }, ms);
+      activeTimersRef.current.add(id);
+    });
+  }, []);
+
+  const clearAllActiveTimers = useCallback(() => {
+    activeTimersRef.current.forEach((id) => clearTimeout(id));
+    activeTimersRef.current.clear();
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    if (focusResetTimerRef.current) {
+      clearTimeout(focusResetTimerRef.current);
+      focusResetTimerRef.current = null;
+    }
+  }, []);
+
+  // Theo dõi trạng thái App (Foreground / Background) để giải phóng phần cứng camera
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      const active = nextState === 'active';
+      setIsAppActive(active);
+      if (!active) {
+        isCancelledRef.current = true;
+        isCameraReadyRef.current = false;
+        setIsCameraReady(false);
+      }
+    });
+    return () => subscription.remove();
+  }, []);
+
+  // Reset trạng thái ready mỗi khi camera ngừng hoạt động hoặc đổi ống kính/chế độ
+  useEffect(() => {
+    if (!isCameraActive) {
+      isCameraReadyRef.current = false;
+      setIsCameraReady(false);
+      isCancelledRef.current = true;
+    } else {
+      isCancelledRef.current = false;
+    }
+  }, [isCameraActive, cameraFacing, shootingMode]);
+
   // Yêu cầu quyền camera khi mở & xử lý retake
   useEffect(() => {
     isMountedRef.current = true;
     isCancelledRef.current = false;
-    if (retakeIndex !== null) {
-      setCurrentShotIndex(retakeIndex);
+    const initialRetake = useBoothStore.getState().retakeIndex;
+    if (initialRetake !== null) {
+      setCurrentShotIndex(initialRetake);
     } else {
       resetPhotos();
     }
@@ -87,41 +162,98 @@ export default function BoothCameraScreen() {
     return () => {
       isMountedRef.current = false;
       isCancelledRef.current = true;
-      if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
+      isCapturingRef.current = false;
+      isCameraReadyRef.current = false;
+      clearAllActiveTimers();
     };
   }, []);
 
-  const handleTapToFocus = (e: any) => {
+  const handleCameraReady = useCallback(() => {
+    isCameraReadyRef.current = true;
+    if (isMountedRef.current) {
+      setIsCameraReady(true);
+    }
+  }, []);
+
+  const handleCameraMountError = useCallback(() => {
+    isCameraReadyRef.current = false;
+    if (isMountedRef.current) {
+      setIsCameraReady(false);
+    }
+  }, []);
+
+  const handleTapToFocus = useCallback((e: any) => {
     if (isShooting) return;
     const { locationX, locationY } = e.nativeEvent;
     if (typeof locationX === 'number' && typeof locationY === 'number') {
       setFocusPoint({ x: locationX, y: locationY });
       focusAnim.setValue(1);
-      try {
-        Vibration.vibrate(20);
-      } catch (_) {}
+      triggerHaptic(18);
+
+      // Kích hoạt pulse refocus phần cứng rồi trả về continuous autofocus
+      setFocusMode('on');
+      if (focusResetTimerRef.current) clearTimeout(focusResetTimerRef.current);
+      focusResetTimerRef.current = setTimeout(() => {
+        if (isMountedRef.current) setFocusMode('off');
+      }, 1100);
+
       Animated.sequence([
-        Animated.timing(focusAnim, { toValue: 0.9, duration: 150, useNativeDriver: true }),
-        Animated.timing(focusAnim, { toValue: 0, duration: 700, useNativeDriver: true }),
+        Animated.timing(focusAnim, { toValue: 0.9, duration: 140, useNativeDriver: true }),
+        Animated.timing(focusAnim, { toValue: 0, duration: 650, useNativeDriver: true }),
       ]).start(() => {
         if (isMountedRef.current) setFocusPoint(null);
       });
     }
-  };
+  }, [focusAnim, isShooting]);
 
-  const triggerFlash = () => {
-    try {
-      Vibration.vibrate(40);
-    } catch (_) {}
+  const triggerFlash = useCallback(() => {
+    triggerHaptic(35);
     flashAnim.setValue(1);
     Animated.timing(flashAnim, {
       toValue: 0,
-      duration: 150,
+      duration: 140,
       useNativeDriver: true,
     }).start();
-  };
+  }, [flashAnim]);
 
-  const takeSinglePhoto = async (shotIndex: number, isReplacing: boolean = false): Promise<string> => {
+  // Chờ camera sẵn sàng tối đa maxWaitMs trước khi gọi takePictureAsync
+  const waitForCameraReady = useCallback(async (maxWaitMs = 1500) => {
+    if (isCameraReadyRef.current) return true;
+    const start = Date.now();
+    while (!isCameraReadyRef.current && Date.now() - start < maxWaitMs) {
+      if (isCancelledRef.current || !isMountedRef.current) return false;
+      await safeDelay(60);
+    }
+    return isCameraReadyRef.current;
+  }, [safeDelay]);
+
+  // Chụp 1 khung ảnh với timeout sạch (clearTimeout), tự retry nếu phần cứng bận
+  const captureWithTimeout = useCallback(async (quality: number): Promise<string> => {
+    if (!cameraRef.current) return '';
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const photo = await Promise.race([
+        cameraRef.current.takePictureAsync({
+          quality,
+          skipProcessing: false, // Giữ đúng hướng EXIF trên mọi máy Android/iOS
+          shutterSound: false,
+          exif: false,
+          base64: false,
+        }),
+        new Promise<null>((_, reject) => {
+          timeoutId = setTimeout(() => reject(new Error('capture_timeout')), CAPTURE_TIMEOUT_MS);
+        }),
+      ]);
+      return photo?.uri || '';
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  }, []);
+
+  const takeSinglePhoto = useCallback(async (shotIndex: number, isReplacing: boolean = false): Promise<string | null> => {
+    if (isCapturingRef.current) return null;
+    isCapturingRef.current = true;
+
     // Kích hoạt phản hồi xúc giác & chớp flash ngay ở frame 0 (Zero Touch Latency)
     triggerFlash();
     if (soundEnabled) {
@@ -129,63 +261,83 @@ export default function BoothCameraScreen() {
     }
 
     let photoUri = '';
-    try {
-      if (cameraRef.current && permission?.granted) {
-        const photoPromise = cameraRef.current.takePictureAsync({
-          quality: 1.0, // Chất lượng nén ảnh cao nhất (Lossless JPEG)
-          skipProcessing: false, // Bật ISP phần cứng: HDR, khử nhiễu, làm nét biên cạnh và cân bằng da
-          shutterSound: false,
-          exif: false,
-        });
+    const hasHardwareCamera = Boolean(permission?.granted && cameraRef.current);
 
-        // Bọc Promise.race với timeout 2500ms chống treo driver camera
-        const photo = await Promise.race([
-          photoPromise,
-          new Promise<null>((_, reject) => setTimeout(() => reject(new Error('timeout')), 2500)),
-        ]);
-        photoUri = photo?.uri || '';
+    try {
+      if (hasHardwareCamera) {
+        await waitForCameraReady(1500);
+        try {
+          photoUri = await captureWithTimeout(CAPTURE_QUALITY);
+        } catch {
+          // Retry nhẹ 1 lần với mức nén tối ưu hơn nếu ISP đang bận lấy nét
+          if (!isCancelledRef.current && isMountedRef.current && cameraRef.current) {
+            await safeDelay(120);
+            try {
+              photoUri = await captureWithTimeout(CAPTURE_RETRY_QUALITY);
+            } catch {
+              photoUri = '';
+            }
+          }
+        }
       }
-    } catch {
-      // Fallback nếu chạy trên web hoặc camera device bận
+    } finally {
+      isCapturingRef.current = false;
     }
 
     if (!photoUri) {
-      // Ảnh giả lập độ nét cao chuẩn 4K Portrait (2160x2700 px)
-      photoUri = `https://picsum.photos/seed/leafy_${Date.now()}_${shotIndex}/2160/2700`;
+      // Trên môi trường Web dev hoặc chưa cấp quyền camera mới dùng ảnh demo fallback;
+      // Trên thiết bị thật có quyền camera KHÔNG âm thầm chèn ảnh giả picsum.photos
+      if (Platform.OS === 'web' || !permission?.granted) {
+        photoUri = `https://picsum.photos/seed/leafy_${Date.now()}_${shotIndex}/1080/1350`;
+      } else {
+        return null;
+      }
     }
 
     if (!isReplacing) {
       addCapturedPhoto(photoUri);
     }
     return photoUri;
-  };
+  }, [addCapturedPhoto, captureWithTimeout, permission?.granted, safeDelay, soundEnabled, triggerFlash, waitForCameraReady]);
 
   // Chụp lại riêng 1 ô (Smart Retake)
   const handleRetakeSingleShot = async () => {
-    if (isShooting || retakeIndex === null) return;
+    if (isShooting || isCapturingRef.current || retakeIndex === null) return;
     setIsShooting(true);
+    isCancelledRef.current = false;
 
     const tickDelay = shotInterval === 1 ? 650 : 750;
     for (let sec = shotInterval; sec > 0; sec--) {
-      if (isCancelledRef.current || !isMountedRef.current) return;
-      setCountdown(sec);
-      try {
-        Vibration.vibrate(25);
-      } catch (_) {}
-      if (soundEnabled) {
-        playShutterSound();
+      if (isCancelledRef.current || !isMountedRef.current) {
+        setIsShooting(false);
+        return;
       }
-      await new Promise((r) => setTimeout(r, tickDelay));
+      setCountdown(sec);
+      if (soundEnabled) {
+        playCountdownBeep(sec === 1);
+      } else {
+        triggerHaptic(20);
+      }
+      await safeDelay(tickDelay);
     }
-    if (isCancelledRef.current || !isMountedRef.current) return;
+    if (isCancelledRef.current || !isMountedRef.current) {
+      setIsShooting(false);
+      return;
+    }
     setCountdown(null);
 
     const uri = await takeSinglePhoto(retakeIndex, true);
+    if (!uri) {
+      setIsShooting(false);
+      Alert.alert('Chụp chưa thành công', 'Camera đang bận lấy nét, bạn vui lòng bấm chụp lại nhé.');
+      return;
+    }
+
     replacePhotoAtIndex(retakeIndex, uri);
 
-    const updated = [...capturedPhotos];
-    updated[retakeIndex] = uri;
-    useStudioStore.getState().setSlotPhotos(updated);
+    const latestPhotos = [...useBoothStore.getState().capturedPhotos];
+    latestPhotos[retakeIndex] = uri;
+    useStudioStore.getState().setSlotPhotos(latestPhotos);
 
     setRetakeIndex(null);
     setIsShooting(false);
@@ -196,64 +348,89 @@ export default function BoothCameraScreen() {
 
   // Chụp tức thời 1-chạm không cần chờ đếm ngược
   const handleInstantShot = async () => {
-    if (isShooting) return;
-    const currentCount = capturedPhotos.length;
+    if (isShooting || isCapturingRef.current) return;
+    const currentPhotos = useBoothStore.getState().capturedPhotos;
+    const currentCount = currentPhotos.length;
     if (currentCount >= 4) return;
 
     setIsShooting(true);
+    isCancelledRef.current = false;
     setCurrentShotIndex(currentCount);
 
     const uri = await takeSinglePhoto(currentCount);
+    if (!isMountedRef.current) return;
     setIsShooting(false);
 
-    if (currentCount + 1 >= 4) {
-      const allShots = [...capturedPhotos, uri];
-      useStudioStore.getState().setSlotPhotos(allShots);
+    if (!uri) {
+      Alert.alert('Chụp chưa thành công', 'Camera đang bận, bạn vui lòng chạm chụp lại nhé.');
+      return;
+    }
+
+    const updatedPhotos = useBoothStore.getState().capturedPhotos;
+    if (updatedPhotos.length >= 4) {
+      useStudioStore.getState().setSlotPhotos(updatedPhotos);
       router.replace('/booth/result' as any);
     } else {
-      setCurrentShotIndex(currentCount + 1);
+      setCurrentShotIndex(updatedPhotos.length);
     }
   };
 
   // Chế độ tự động đếm ngược chuỗi 4 ảnh chuẩn K-Booth
   const startPhotoboothSequence = async () => {
-    if (isShooting) return;
+    if (isShooting || isCapturingRef.current) return;
     setIsShooting(true);
+    isCancelledRef.current = false;
     resetPhotos();
 
     const tickDelay = shotInterval === 1 ? 650 : 750;
-    const interShotDelay = shotInterval === 1 ? 350 : 500;
+    const interShotDelay = shotInterval === 1 ? 300 : 450;
 
     const shotUris: string[] = [];
     for (let shot = 0; shot < 4; shot++) {
-      if (isCancelledRef.current || !isMountedRef.current) return;
+      if (isCancelledRef.current || !isMountedRef.current) {
+        setIsShooting(false);
+        return;
+      }
       setCurrentShotIndex(shot);
 
       for (let sec = shotInterval; sec > 0; sec--) {
-        if (isCancelledRef.current || !isMountedRef.current) return;
-        setCountdown(sec);
-        try {
-          Vibration.vibrate(25);
-        } catch (_) {}
-        if (soundEnabled) {
-          playShutterSound();
+        if (isCancelledRef.current || !isMountedRef.current) {
+          setIsShooting(false);
+          return;
         }
-        await new Promise((r) => setTimeout(r, tickDelay));
+        setCountdown(sec);
+        if (soundEnabled) {
+          playCountdownBeep(sec === 1);
+        } else {
+          triggerHaptic(20);
+        }
+        await safeDelay(tickDelay);
       }
 
-      if (isCancelledRef.current || !isMountedRef.current) return;
+      if (isCancelledRef.current || !isMountedRef.current) {
+        setIsShooting(false);
+        return;
+      }
       setCountdown(null);
       const uri = await takeSinglePhoto(shot);
       if (uri) {
         shotUris.push(uri);
+      } else {
+        // Nếu 1 shot lỗi phần cứng đột xuất trên máy thật -> dừng chuỗi an toàn để người dùng thử lại
+        setIsShooting(false);
+        Alert.alert('Camera đang bận', 'Không thể chụp ô ảnh này. Vui lòng thử chụp lại nhé.');
+        return;
       }
 
       if (shot < 3) {
-        await new Promise((r) => setTimeout(r, interShotDelay));
+        await safeDelay(interShotDelay);
       }
     }
 
-    if (isCancelledRef.current || !isMountedRef.current) return;
+    if (isCancelledRef.current || !isMountedRef.current) {
+      setIsShooting(false);
+      return;
+    }
 
     if (shotUris.length > 0) {
       useStudioStore.getState().setSlotPhotos(shotUris);
@@ -261,7 +438,7 @@ export default function BoothCameraScreen() {
 
     // Micro-overlay chuyển cảnh êm ru không chớp trắng
     setIsFinishingSequence(true);
-    await new Promise((r) => setTimeout(r, 200));
+    await safeDelay(160);
 
     if (isMountedRef.current) {
       setIsShooting(false);
@@ -270,7 +447,7 @@ export default function BoothCameraScreen() {
     }
   };
 
-  // Quay video K-Booth Live Clip 15s tối ưu hiệu suất
+  // Quay video K-Booth Live Clip 15s tối ưu hiệu suất Production (Full HD 1080p mượt, không drop frame)
   const handleToggleVideoRecording = async () => {
     if (isRecordingVideo) {
       if (isStoppingVideo) return;
@@ -283,7 +460,7 @@ export default function BoothCameraScreen() {
       }
       setIsRecordingVideo(false);
       try {
-        Vibration.vibrate(35);
+        triggerHaptic(35);
         if (cameraRef.current) {
           cameraRef.current.stopRecording();
         }
@@ -297,14 +474,19 @@ export default function BoothCameraScreen() {
             'Quyền Micro',
             'Cần quyền Micro để quay video K-Booth kèm âm thanh sống động. Bạn có thể cấp quyền trong Cài đặt.'
           );
+          if (Platform.OS !== 'web') return;
         }
+      }
+
+      if (cameraRef.current && permission?.granted) {
+        await waitForCameraReady(1500);
       }
 
       setIsRecordingVideo(true);
       setIsStoppingVideo(false);
       setRecordingSeconds(0);
       try {
-        Vibration.vibrate([0, 50, 100, 50]);
+        if (Platform.OS !== 'web') Vibration.vibrate([0, 40, 80, 40]);
       } catch {}
 
       recordingTimerRef.current = setInterval(() => {
@@ -326,36 +508,68 @@ export default function BoothCameraScreen() {
       }, 1000);
 
       try {
-        if (cameraRef.current) {
+        if (cameraRef.current && permission?.granted) {
           const video = await cameraRef.current.recordAsync({
             maxDuration: 15,
-            maxFileSize: 100 * 1024 * 1024, // 100MB buffer an toàn cho video 4K UHD
+            maxFileSize: 35 * 1024 * 1024, // 35MB buffer tối ưu cho Full HD 1080p 15s
           });
-          const videoUri =
-            video?.uri ||
-            `https://assets.mixkit.co/videos/preview/mixkit-friends-taking-a-selfie-photo-4861-large.mp4`;
-          setRecordedVideoUri(videoUri);
-          setIsStoppingVideo(false);
-          if (isMountedRef.current) {
-            router.replace('/booth/result' as any);
+          if (recordingTimerRef.current) {
+            clearInterval(recordingTimerRef.current);
+            recordingTimerRef.current = null;
           }
-        } else {
-          // Fallback giả lập cho môi trường web
-          setTimeout(() => {
-            const fallbackUri = `https://assets.mixkit.co/videos/preview/mixkit-friends-taking-a-selfie-photo-4861-large.mp4`;
-            setRecordedVideoUri(fallbackUri);
-            setIsStoppingVideo(false);
+          setIsRecordingVideo(false);
+          setIsStoppingVideo(false);
+
+          if (video?.uri) {
+            setRecordedVideoUri(video.uri);
             if (isMountedRef.current) {
               router.replace('/booth/result' as any);
             }
-          }, 2500);
+          } else if (Platform.OS === 'web') {
+            setRecordedVideoUri(
+              `https://assets.mixkit.co/videos/preview/mixkit-friends-taking-a-selfie-photo-4861-large.mp4`
+            );
+            if (isMountedRef.current) router.replace('/booth/result' as any);
+          } else {
+            Alert.alert('Chưa lưu được video', 'Bạn vui lòng thử quay lại nhé.');
+          }
+        } else if (Platform.OS === 'web') {
+          // Fallback giả lập cho môi trường web không có webcam
+          await safeDelay(2000);
+          if (!isMountedRef.current || isCancelledRef.current) return;
+          if (recordingTimerRef.current) {
+            clearInterval(recordingTimerRef.current);
+            recordingTimerRef.current = null;
+          }
+          setIsRecordingVideo(false);
+          setIsStoppingVideo(false);
+          setRecordedVideoUri(
+            `https://assets.mixkit.co/videos/preview/mixkit-friends-taking-a-selfie-photo-4861-large.mp4`
+          );
+          router.replace('/booth/result' as any);
+        } else {
+          if (recordingTimerRef.current) {
+            clearInterval(recordingTimerRef.current);
+            recordingTimerRef.current = null;
+          }
+          setIsRecordingVideo(false);
+          setIsStoppingVideo(false);
+          Alert.alert('Chưa sẵn sàng camera', 'Vui lòng cấp quyền camera và thử lại.');
         }
       } catch {
-        const fallbackUri = `https://assets.mixkit.co/videos/preview/mixkit-friends-taking-a-selfie-photo-4861-large.mp4`;
-        setRecordedVideoUri(fallbackUri);
+        if (recordingTimerRef.current) {
+          clearInterval(recordingTimerRef.current);
+          recordingTimerRef.current = null;
+        }
+        setIsRecordingVideo(false);
         setIsStoppingVideo(false);
-        if (isMountedRef.current) {
+        if (Platform.OS === 'web' && isMountedRef.current) {
+          setRecordedVideoUri(
+            `https://assets.mixkit.co/videos/preview/mixkit-friends-taking-a-selfie-photo-4861-large.mp4`
+          );
           router.replace('/booth/result' as any);
+        } else {
+          Alert.alert('Quay video gián đoạn', 'Vui lòng thử quay lại nhé.');
         }
       }
     }
@@ -381,7 +595,10 @@ export default function BoothCameraScreen() {
     else setShotInterval(1);
   };
 
-  const currentPoseCollection = POSE_COLLECTIONS.find((p) => p.id === poseCategory);
+  const currentPoseCollection = useMemo(
+    () => POSE_COLLECTIONS.find((p) => p.id === poseCategory),
+    [poseCategory]
+  );
   const currentPoseStep = currentPoseCollection?.steps[currentShotIndex] || currentPoseCollection?.steps[0];
   const effectiveBgColor = frameColor || activeCustomFrame?.color || selectedBackdrop?.color || colors.pink;
 
@@ -530,15 +747,21 @@ export default function BoothCameraScreen() {
         <Pressable style={styles.viewfinder} onPress={handleTapToFocus}>
           {/* Huy hiệu độ nét & chế độ K-Booth & Hiệu năng */}
           <View pointerEvents="none" style={styles.qualityHudBadge}>
-            <View style={[styles.qualityHudDot, beautyGlow && { backgroundColor: '#FF8FC7' }]} />
+            <View
+              style={[
+                styles.qualityHudDot,
+                beautyGlow && { backgroundColor: '#FF8FC7' },
+                !isCameraReady && isCameraActive && { backgroundColor: '#FBBF24' },
+              ]}
+            />
             <Text style={styles.qualityHudText}>
               {shootingMode === 'video'
                 ? isRecordingVideo
-                  ? '🔴 REC 4K UHD · 60FPS'
-                  : '🎥 4K UHD · 60 FPS'
+                  ? '🔴 REC 1080p · 60 FPS'
+                  : '🎥 FULL HD · 60 FPS'
                 : beautyGlow
-                ? '✨ 60 FPS · 4K MASTER NÉT MỊN'
-                : '⚡ 60 FPS · 4K UHD MASTER'}
+                ? '✨ HD PRO · MỊN DA'
+                : '⚡ HD PRO · SIÊU MƯỢT'}
             </Text>
           </View>
 
@@ -627,28 +850,40 @@ export default function BoothCameraScreen() {
               </View>
             </View>
           )}
-          {permission?.granted ? (
+          {isCameraActive ? (
             <CameraView
               ref={cameraRef}
               style={[
                 styles.cameraView,
-                isMirrored && { transform: [{ scaleX: -1 }] },
+                Platform.OS === 'web' && isMirrored && { transform: [{ scaleX: -1 }] },
               ]}
+              active={isCameraActive}
               facing={cameraFacing}
+              mirror={isMirrored}
+              animateShutter={false}
               mode={shootingMode === 'video' ? 'video' : 'picture'}
-              videoQuality="2160p"
-              videoBitrate={25_000_000}
-              autofocus="on"
+              videoQuality="1080p"
+              videoBitrate={10_000_000}
+              autofocus={focusMode}
+              onCameraReady={handleCameraReady}
+              onMountError={handleCameraMountError}
             />
+          ) : permission?.granted ? (
+            <View style={styles.simulatedCamera} />
           ) : (
-            <View style={styles.simulatedCamera}>
+            <Pressable
+              style={styles.simulatedCamera}
+              onPress={() => {
+                if (permission?.canAskAgain) requestPermission();
+              }}
+            >
               <Text style={styles.simulatedEmoji}>📸</Text>
               <Text style={styles.simulatedText}>
                 {permission?.canAskAgain
                   ? 'Chạm để cấp quyền camera'
                   : 'Chế độ chụp Photobooth'}
               </Text>
-            </View>
+            </Pressable>
           )}
 
           {/* Mẹo tạo dáng nổi tinh tế trên khung ngắm */}
@@ -705,9 +940,12 @@ export default function BoothCameraScreen() {
                   ]}
                 >
                   {hasPhoto ? (
-                    <Image
+                    <ExpoImage
                       source={{ uri: capturedPhotos[slotIdx] }}
                       style={styles.dockedSlotImg}
+                      contentFit="cover"
+                      cachePolicy="memory-disk"
+                      transition={0}
                     />
                   ) : isCurrent ? (
                     <Text style={styles.dockedSlotActiveText}>{countdown || '📸'}</Text>

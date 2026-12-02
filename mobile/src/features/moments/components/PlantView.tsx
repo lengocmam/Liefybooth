@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -10,7 +10,9 @@ import {
   Image,
   PanResponder,
   Platform,
+  Alert,
 } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useRouter } from 'expo-router';
 import { colors } from '../../../core/theme/colors';
@@ -18,32 +20,44 @@ import { theme } from '../../../core/theme/theme';
 import { useMomentsStore } from '../hooks/useMomentsStore';
 import { playShutterSound } from '../../booth/services/soundService';
 
+const CAPTURE_QUALITY = 0.85;
+const CAPTURE_RETRY_QUALITY = 0.78;
+const CAPTURE_TIMEOUT_MS = 4500;
+
 interface PlantViewProps {
   onOpenFeed?: () => void;
   pullUpPanResponder?: any;
+  isCameraActive?: boolean;
 }
 
-export const PlantView: React.FC<PlantViewProps> = ({ onOpenFeed, pullUpPanResponder }) => {
+export const PlantView: React.FC<PlantViewProps> = ({
+  onOpenFeed,
+  pullUpPanResponder,
+  isCameraActive = true,
+}) => {
   const router = useRouter();
   const [permission, requestPermission] = useCameraPermissions();
-  const cameraRef = useRef<any>(null);
+  const cameraRef = useRef<CameraView | null>(null);
+  const isCameraReadyRef = useRef(false);
+  const isCapturingRef = useRef(false);
+  const isMountedRef = useRef(true);
 
-  const {
-    moments,
-    friends,
-    selectedRecipientIds,
-    isAllSelected,
-    toggleSelectAll,
-    toggleSelectFriend,
-    sendMoment,
-    setViewMode,
-  } = useMomentsStore();
-
-  const latestMoment = moments[0];
+  // Dùng selectors riêng biệt để tránh re-render CameraView khi state khác thay đổi
+  const latestMoment = useMomentsStore((s) => s.moments[0]);
+  const momentsCount = useMomentsStore((s) => s.moments.length);
+  const friends = useMomentsStore((s) => s.friends);
+  const selectedRecipientIds = useMomentsStore((s) => s.selectedRecipientIds);
+  const isAllSelected = useMomentsStore((s) => s.isAllSelected);
+  const toggleSelectAll = useMomentsStore((s) => s.toggleSelectAll);
+  const toggleSelectFriend = useMomentsStore((s) => s.toggleSelectFriend);
+  const sendMoment = useMomentsStore((s) => s.sendMoment);
+  const setViewMode = useMomentsStore((s) => s.setViewMode);
 
   const [caption, setCaption] = useState('');
   const [facing, setFacing] = useState<'front' | 'back'>('front');
   const [flash, setFlash] = useState(false);
+  const [zoomLevel, setZoomLevel] = useState<0 | 0.2>(0);
+  const [isCapturing, setIsCapturing] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [sentToast, setSentToast] = useState(false);
 
@@ -54,8 +68,30 @@ export const PlantView: React.FC<PlantViewProps> = ({ onOpenFeed, pullUpPanRespo
   const flashAnim = useRef(new Animated.Value(0)).current;
   const bounceAnim = useRef(new Animated.Value(0)).current;
 
-  // Hiệu ứng nhấp nhô nhẹ cho icon kéo lên ▲
+  const shouldRenderCamera = Boolean(permission?.granted && isCameraActive && !capturedPhotoUri);
+
   useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      isCapturingRef.current = false;
+      isCameraReadyRef.current = false;
+    };
+  }, []);
+
+  // Reset camera ready khi tắt camera hoặc đổi cam trước/sau
+  useEffect(() => {
+    if (!shouldRenderCamera) {
+      isCameraReadyRef.current = false;
+    }
+  }, [shouldRenderCamera, facing]);
+
+  // Hiệu ứng nhấp nhô nhẹ cho icon kéo lên ▲ (chỉ chạy khi đang active màn hình camera)
+  useEffect(() => {
+    if (!isCameraActive || capturedPhotoUri) {
+      bounceAnim.setValue(0);
+      return;
+    }
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(bounceAnim, {
@@ -72,7 +108,7 @@ export const PlantView: React.FC<PlantViewProps> = ({ onOpenFeed, pullUpPanRespo
     );
     loop.start();
     return () => loop.stop();
-  }, [bounceAnim]);
+  }, [bounceAnim, isCameraActive, capturedPhotoUri]);
 
   // Cử chỉ vuốt lên trên màn hình chụp để kéo hộp ảnh lên
   const swipeUpResponder = useRef(
@@ -96,48 +132,98 @@ export const PlantView: React.FC<PlantViewProps> = ({ onOpenFeed, pullUpPanRespo
     }
   }, []);
 
-  const triggerScreenFlash = () => {
+  const handleCameraReady = useCallback(() => {
+    isCameraReadyRef.current = true;
+  }, []);
+
+  const handleCameraMountError = useCallback(() => {
+    isCameraReadyRef.current = false;
+  }, []);
+
+  const triggerScreenFlash = useCallback(() => {
     flashAnim.setValue(1);
     Animated.timing(flashAnim, {
       toValue: 0,
-      duration: 150,
+      duration: 140,
       useNativeDriver: true,
     }).start();
-  };
+  }, [flashAnim]);
 
-  // Bước 1: Chụp ảnh dừng lại xem trước (Zero Shutter Lag + Safe Hardware Timeout)
-  const handleCapturePhoto = async () => {
-    if (isSending) return;
+  const captureWithTimeout = useCallback(async (quality: number): Promise<string> => {
+    if (!cameraRef.current) return '';
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const photo = await Promise.race([
+        cameraRef.current.takePictureAsync({
+          quality,
+          skipProcessing: false,
+          shutterSound: false,
+          exif: false,
+          base64: false,
+        }),
+        new Promise<null>((_, reject) => {
+          timeoutId = setTimeout(() => reject(new Error('capture_timeout')), CAPTURE_TIMEOUT_MS);
+        }),
+      ]);
+      return photo?.uri || '';
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  }, []);
+
+  // Bước 1: Chụp ảnh dừng lại xem trước (Zero Shutter Lag + Capture Lock + Auto Retry)
+  const handleCapturePhoto = useCallback(async () => {
+    if (isSending || isCapturingRef.current) return;
+    isCapturingRef.current = true;
+    setIsCapturing(true);
     triggerScreenFlash();
     playShutterSound();
 
     let photoUri = '';
-    try {
-      if (cameraRef.current && permission?.granted) {
-        const photoPromise = cameraRef.current.takePictureAsync({
-          quality: 1.0, // Chất lượng ảnh lossless tối đa
-          skipProcessing: false, // Bật ISP phần cứng: HDR, khử nhiễu và làm nét
-          shutterSound: false,
-        });
+    const hasHardwareCamera = Boolean(permission?.granted && cameraRef.current);
 
-        const photo = await Promise.race([
-          photoPromise,
-          new Promise<null>((_, reject) => setTimeout(() => reject(new Error('timeout')), 2500)),
-        ]);
-        photoUri = photo?.uri || '';
+    try {
+      if (hasHardwareCamera) {
+        // Chờ tối đa 1200ms nếu camera vừa khởi động lại sau khi chuyển tab
+        if (!isCameraReadyRef.current) {
+          const start = Date.now();
+          while (!isCameraReadyRef.current && Date.now() - start < 1200) {
+            await new Promise((r) => setTimeout(r, 60));
+          }
+        }
+        try {
+          photoUri = await captureWithTimeout(CAPTURE_QUALITY);
+        } catch {
+          if (isMountedRef.current && cameraRef.current) {
+            await new Promise((r) => setTimeout(r, 120));
+            try {
+              photoUri = await captureWithTimeout(CAPTURE_RETRY_QUALITY);
+            } catch {
+              photoUri = '';
+            }
+          }
+        }
       }
-    } catch {
-      // Fallback khi chạy web dev
+    } finally {
+      isCapturingRef.current = false;
+      if (isMountedRef.current) setIsCapturing(false);
     }
+
+    if (!isMountedRef.current) return;
 
     if (!photoUri) {
-      photoUri = `https://picsum.photos/seed/moment_${Date.now()}/2160/2160`;
+      if (Platform.OS === 'web' || !permission?.granted) {
+        photoUri = `https://picsum.photos/seed/moment_${Date.now()}/1080/1080`;
+      } else {
+        Alert.alert('Chụp chưa thành công', 'Camera đang lấy nét, bạn vui lòng bấm chụp lại nhé.');
+        return;
+      }
     }
 
-    // Lưu ảnh chụp vào preview review & mặc định lật gương nếu dùng camera trước
+    // Native đã áp dụng mirror={facing === 'front'} lên ảnh chụp; Web cần lật hiển thị
     setCapturedPhotoUri(photoUri);
-    setIsPhotoMirrored(facing === 'front');
-  };
+    setIsPhotoMirrored(Platform.OS === 'web' && facing === 'front');
+  }, [captureWithTimeout, facing, isSending, permission?.granted, triggerScreenFlash]);
 
   // Nút đổi hướng lật gương thủ công 🪞
   const togglePhotoMirror = () => {
@@ -264,13 +350,15 @@ export const PlantView: React.FC<PlantViewProps> = ({ onOpenFeed, pullUpPanRespo
           {capturedPhotoUri ? (
             <>
               {/* Ảnh vừa chụp hiển thị tĩnh để người dùng xem trước và duyệt */}
-              <Image
+              <ExpoImage
                 source={{ uri: capturedPhotoUri }}
                 style={[
                   styles.cameraView,
                   isPhotoMirrored && { transform: [{ scaleX: -1 }] },
                 ]}
-                resizeMode="cover"
+                contentFit="cover"
+                cachePolicy="memory-disk"
+                transition={0}
               />
 
               {/* Nút lật gương ảnh thủ công 🪞 */}
@@ -303,22 +391,38 @@ export const PlantView: React.FC<PlantViewProps> = ({ onOpenFeed, pullUpPanRespo
             </>
           ) : (
             <>
-              {permission?.granted ? (
+              {shouldRenderCamera ? (
                 <CameraView
                   ref={cameraRef}
                   style={[
                     styles.cameraView,
-                    facing === 'front' && { transform: [{ scaleX: -1 }] },
+                    Platform.OS === 'web' && facing === 'front' && { transform: [{ scaleX: -1 }] },
                   ]}
+                  active={shouldRenderCamera}
                   facing={facing}
+                  flash={flash ? (facing === 'front' ? 'screen' : 'on') : 'off'}
+                  zoom={zoomLevel}
+                  mirror={facing === 'front'}
+                  animateShutter={false}
                   mode="picture"
-                  autofocus="on"
+                  autofocus="off"
+                  onCameraReady={handleCameraReady}
+                  onMountError={handleCameraMountError}
                 />
+              ) : permission?.granted ? (
+                <View style={styles.simulatedCamera} />
               ) : (
-                <View style={styles.simulatedCamera}>
+                <Pressable
+                  style={styles.simulatedCamera}
+                  onPress={() => {
+                    if (permission?.canAskAgain) requestPermission();
+                  }}
+                >
                   <Text style={styles.cameraIcon}>🌿</Text>
-                  <Text style={styles.simulatedNotice}>Camera Plant vuông 1:1</Text>
-                </View>
+                  <Text style={styles.simulatedNotice}>
+                    {permission?.canAskAgain ? 'Chạm để cấp quyền camera' : 'Camera Plant vuông 1:1'}
+                  </Text>
+                </Pressable>
               )}
 
               {/* Flash chớp sáng */}
@@ -335,15 +439,25 @@ export const PlantView: React.FC<PlantViewProps> = ({ onOpenFeed, pullUpPanRespo
                 <Text style={styles.cameraTopButtonText}>{flash ? '⚡' : '🌩'}</Text>
               </Pressable>
 
-              {/* Huy hiệu 4K Ultra HD */}
+              {/* Huy hiệu HD Pro */}
               <View pointerEvents="none" style={styles.locket4kBadge}>
-                <Text style={styles.locket4kBadgeText}>✨ 4K ULTRA HD</Text>
+                <Text style={styles.locket4kBadgeText}>✨ HD PRO</Text>
               </View>
 
-              {/* Zoom 1x góc phải */}
-              <View style={[styles.cameraTopButton, styles.zoomPill]}>
-                <Text style={styles.zoomText}>1×</Text>
-              </View>
+              {/* Zoom 1x / 2x góc phải */}
+              <Pressable
+                onPress={() => {
+                  playShutterSound();
+                  setZoomLevel((prev) => (prev === 0 ? 0.2 : 0));
+                }}
+                style={({ pressed }) => [
+                  styles.cameraTopButton,
+                  styles.zoomPill,
+                  { transform: [{ scale: pressed ? 0.92 : 1 }] },
+                ]}
+              >
+                <Text style={styles.zoomText}>{zoomLevel === 0 ? '1×' : '2×'}</Text>
+              </Pressable>
 
               {/* Ô nhập chú thích nổi ở đáy khung ngắm */}
               <View style={styles.captionInputWrapper}>
@@ -416,9 +530,10 @@ export const PlantView: React.FC<PlantViewProps> = ({ onOpenFeed, pullUpPanRespo
           {/* Nút chụp to tròn chính giữa */}
           <Pressable
             onPress={handleCapturePhoto}
-            disabled={isSending}
+            disabled={isSending || isCapturing}
             style={({ pressed }) => [
               styles.shutterOuterRing,
+              isCapturing && { opacity: 0.7 },
               { transform: [{ scale: pressed ? 0.92 : 1 }] },
             ]}
           >
@@ -573,7 +688,7 @@ export const PlantView: React.FC<PlantViewProps> = ({ onOpenFeed, pullUpPanRespo
           <View style={styles.pullUpTitleRow}>
             <Text style={styles.pullUpTitle}>▲ Kéo lên xem Hộp ảnh</Text>
             <View style={styles.pullUpCountBadge}>
-              <Text style={styles.pullUpCountText}>{moments.length}</Text>
+              <Text style={styles.pullUpCountText}>{momentsCount}</Text>
             </View>
           </View>
           <Text style={styles.pullUpSubtitle} numberOfLines={1}>

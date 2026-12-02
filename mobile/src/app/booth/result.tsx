@@ -13,6 +13,7 @@ import {
   TextInput,
   Modal,
 } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import * as MediaLibrary from 'expo-media-library';
@@ -645,10 +646,12 @@ export default function BoothResultScreen() {
                   isSlotSelected && styles.photoFrameSelected,
                 ]}
               >
-                <Image
+                <ExpoImage
                   source={{ uri }}
                   style={[styles.photoImage, filterStyle]}
-                  resizeMode="cover"
+                  contentFit="cover"
+                  cachePolicy="memory-disk"
+                  transition={80}
                 />
                 <View pointerEvents="none" style={styles.beautyGlowOverlay} />
                 {filter === 'haru_blue' && <View style={styles.haruFilterOverlay} />}

@@ -1,11 +1,13 @@
-import React, { useRef, useEffect, useCallback } from 'react';
+import React, { useRef, useEffect, useCallback, useState } from 'react';
 import {
   View,
   StyleSheet,
   Dimensions,
   Animated,
   PanResponder,
+  AppState,
 } from 'react-native';
+import { useIsFocused } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../../core/theme/colors';
 import { theme } from '../../core/theme/theme';
@@ -17,9 +19,22 @@ const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 export default function MomentsScreen() {
   const insets = useSafeAreaInsets();
+  const isFocused = useIsFocused();
+  const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
+
   // Dùng selector để chỉ re-render khi viewMode đổi (tránh re-render theo toàn bộ store)
   const viewMode = useMomentsStore((s) => s.viewMode);
   const setViewMode = useMomentsStore((s) => s.setViewMode);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      setIsAppActive(state === 'active');
+    });
+    return () => sub.remove();
+  }, []);
+
+  // Chỉ bật phần cứng camera PlantView khi đang đứng ở tab Moments, app đang foreground và chưa kéo Feed lên
+  const isPlantCameraActive = isFocused && isAppActive && viewMode === 'plant';
 
   // sheetY: 0 = mở toàn phần (Bức tường Leafy Feed), SCREEN_HEIGHT = thu gọn (Camera PlantView)
   const sheetY = useRef(new Animated.Value(viewMode === 'pick' ? 0 : SCREEN_HEIGHT)).current;
@@ -118,6 +133,7 @@ export default function MomentsScreen() {
         <PlantView
           onOpenFeed={openFeed}
           pullUpPanResponder={pullUpPanResponder}
+          isCameraActive={isPlantCameraActive}
         />
       </View>
 
