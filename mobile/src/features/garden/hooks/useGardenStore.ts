@@ -1,5 +1,9 @@
 import { create } from 'zustand';
 import { colors } from '../../../core/theme/colors';
+import { isSupabaseConfigured } from '../../../core/supabase/supabaseClient';
+import { supabaseService, CloudCoopRoomRecord } from '../../../core/supabase/supabaseService';
+import { uploadCoopSlotPhoto } from '../../../core/supabase/mediaUploadService';
+import { useMomentsStore } from '../../moments/hooks/useMomentsStore';
 
 export type GardenMode = 'album' | 'shared';
 
@@ -50,8 +54,13 @@ interface GardenState {
     maxMembers: number;
   }) => string;
   joinEventByCode: (code: string) => GardenItem | null;
+  joinEventByCodeAsync: (code: string) => Promise<GardenItem | null>;
   fillSheetSlot: (eventId: string, slotIndex: number, photoUrl: string) => void;
+  fillMultipleSheetSlots: (eventId: string, slotsMap: Record<number, string>) => Promise<void>;
+  publishCompletedCoopToWall: (eventId: string) => boolean;
   addStripToAlbum: (eventId: string, photos: string[], stripColor?: string) => void;
+  hydrateCoopRoomsFromCloud: () => Promise<void>;
+  applyRealtimeCoopRoom: (room: CloudCoopRoomRecord) => void;
 }
 
 const INITIAL_EVENTS: GardenItem[] = [
@@ -199,6 +208,7 @@ export const useGardenStore = create<GardenState>((set, get) => ({
   createEvent: (data) => {
     const id = `garden_${Date.now()}`;
     const code = Math.random().toString(36).substring(2, 8).toUpperCase();
+    const user = useMomentsStore.getState().currentUser;
 
     const newEvent: GardenItem = {
       id,
@@ -210,16 +220,18 @@ export const useGardenStore = create<GardenState>((set, get) => ({
       memberCount: 1,
       maxMembers: data.maxMembers,
       status: 'active',
-      members: [{ id: 'me', name: 'Bạn', letter: 'B', color: colors.lime }],
+      members: [
+        {
+          id: user?.id || 'me',
+          name: user?.name || 'Bạn',
+          letter: user?.avatarLetter || 'B',
+          color: user?.avatarColor || colors.lime,
+        },
+      ],
       strips: [],
       sheetSlots:
         data.mode === 'shared'
-          ? [
-              { index: 0 },
-              { index: 1 },
-              { index: 2 },
-              { index: 3 },
-            ]
+          ? [{ index: 0 }, { index: 1 }, { index: 2 }, { index: 3 }]
           : [],
     };
 
@@ -227,6 +239,24 @@ export const useGardenStore = create<GardenState>((set, get) => ({
       events: [newEvent, ...state.events],
       activeEventId: id,
     }));
+
+    if (isSupabaseConfigured()) {
+      supabaseService
+        .upsertCoopRoom({
+          id: newEvent.id,
+          join_code: newEvent.joinCode,
+          name: newEvent.name,
+          mode: newEvent.mode,
+          backdrop_color: newEvent.backdropColor,
+          creator_id: user?.id || 'me',
+          max_members: newEvent.maxMembers,
+          members: newEvent.members,
+          sheet_slots: newEvent.sheetSlots,
+          strips: [],
+          status: 'active',
+        })
+        .catch(() => {});
+    }
 
     return id;
   },
@@ -241,40 +271,143 @@ export const useGardenStore = create<GardenState>((set, get) => ({
     return null;
   },
 
+  joinEventByCodeAsync: async (code) => {
+    const localFound = get().joinEventByCode(code);
+    if (localFound) return localFound;
+    if (!isSupabaseConfigured()) return null;
+
+    const cloudRoom = await supabaseService.fetchCoopRoomByCode(code);
+    if (!cloudRoom) return null;
+
+    get().applyRealtimeCoopRoom(cloudRoom);
+    set({ activeEventId: cloudRoom.id });
+    return get().events.find((e) => e.id === cloudRoom.id) || null;
+  },
+
   fillSheetSlot: (eventId, slotIndex, photoUrl) => {
+    get().fillMultipleSheetSlots(eventId, { [slotIndex]: photoUrl }).catch(() => {});
+  },
+
+  fillMultipleSheetSlots: async (eventId, slotsMap) => {
+    const user = useMomentsStore.getState().currentUser;
+    const uId = user?.id || 'me';
+    const uName = user?.name || 'Bạn';
+    const uLetter = user?.avatarLetter || 'B';
+    const uColor = user?.avatarColor || colors.lime;
+
+    // 1. Optimistic update ngay lập tức để UI hiển thị không chờ
     set((state) => ({
       events: state.events.map((e) => {
         if (e.id !== eventId) return e;
-
         const updatedSlots = [...e.sheetSlots];
-        updatedSlots[slotIndex] = {
-          index: slotIndex,
-          userId: 'me',
-          userName: 'Bạn',
-          userColor: colors.lime,
-          userLetter: 'B',
-          photoUrl,
-          filledAt: 'Vừa xong',
-        };
+        Object.entries(slotsMap).forEach(([idxStr, uri]) => {
+          const idx = Number(idxStr);
+          if (idx >= 0 && idx < 4) {
+            updatedSlots[idx] = {
+              index: idx,
+              userId: uId,
+              userName: uName,
+              userColor: uColor,
+              userLetter: uLetter,
+              photoUrl: uri,
+              filledAt: 'Vừa xong',
+            };
+          }
+        });
+
+        const hasMember = e.members.some((m) => m.id === uId);
+        const nextMembers = hasMember
+          ? e.members
+          : [...e.members, { id: uId, name: uName, letter: uLetter, color: uColor }];
 
         return {
           ...e,
+          members: nextMembers,
+          memberCount: nextMembers.length,
           sheetSlots: updatedSlots,
         };
       }),
     }));
+
+    // 2. Upload ảnh thật lên Supabase Storage & đồng bộ Realtime cho các thành viên khác
+    if (isSupabaseConfigured()) {
+      const uploadedEntries = await Promise.all(
+        Object.entries(slotsMap).map(async ([idxStr, uri]) => {
+          const idx = Number(idxStr);
+          const cloudUrl = await uploadCoopSlotPhoto(eventId, idx, uri);
+          return [idx, cloudUrl] as const;
+        })
+      );
+
+      let syncedRoom: GardenItem | undefined;
+      set((state) => ({
+        events: state.events.map((e) => {
+          if (e.id !== eventId) return e;
+          const updatedSlots = [...e.sheetSlots];
+          uploadedEntries.forEach(([idx, cloudUrl]) => {
+            if (updatedSlots[idx]) {
+              updatedSlots[idx] = { ...updatedSlots[idx], photoUrl: cloudUrl };
+            }
+          });
+          syncedRoom = { ...e, sheetSlots: updatedSlots };
+          return syncedRoom;
+        }),
+      }));
+
+      if (syncedRoom) {
+        await supabaseService.upsertCoopRoom({
+          id: syncedRoom.id,
+          join_code: syncedRoom.joinCode,
+          name: syncedRoom.name,
+          mode: syncedRoom.mode,
+          backdrop_color: syncedRoom.backdropColor,
+          creator_id: syncedRoom.members[0]?.id || uId,
+          max_members: syncedRoom.maxMembers,
+          members: syncedRoom.members,
+          sheet_slots: syncedRoom.sheetSlots,
+          strips: syncedRoom.strips,
+          status: syncedRoom.status,
+        });
+      }
+    }
+  },
+
+  publishCompletedCoopToWall: (eventId) => {
+    const room = get().events.find((e) => e.id === eventId);
+    if (!room) return false;
+    const filledPhotos = room.sheetSlots
+      .map((s) => s.photoUrl)
+      .filter((u): u is string => Boolean(u));
+    if (filledPhotos.length === 0) return false;
+
+    const participants = Array.from(
+      new Set(room.sheetSlots.map((s) => s.userName).filter(Boolean))
+    ).join(' × ');
+
+    return useMomentsStore.getState().sendMoment(
+      filledPhotos[0],
+      `🤝 Co-op ${room.name}${participants ? ` (${participants})` : ''}`,
+      {
+        stripPhotos: filledPhotos.length >= 2 ? filledPhotos : undefined,
+        frameColor: room.backdropColor || colors.yellow,
+        frameName: 'LEAFY BOOTH',
+        layout: 'vertical',
+        filter: 'original',
+      }
+    );
   },
 
   addStripToAlbum: (eventId, photos, stripColor = colors.pink) => {
+    const user = useMomentsStore.getState().currentUser;
     set((state) => ({
       events: state.events.map((e) => {
         if (e.id !== eventId) return e;
 
         const newStrip: StripItem = {
           id: `strip_${Date.now()}`,
-          authorName: 'Bạn',
-          authorColor: colors.lime,
-          authorLetter: 'B',
+          authorName: user?.name || 'Bạn',
+          authorColor: user?.avatarColor || colors.lime,
+          authorLetter: user?.avatarLetter || 'B',
           stripColor,
           photos,
           createdAt: 'Vừa xong',
@@ -286,5 +419,42 @@ export const useGardenStore = create<GardenState>((set, get) => ({
         };
       }),
     }));
+  },
+
+  hydrateCoopRoomsFromCloud: async () => {
+    if (!isSupabaseConfigured()) return;
+    const rooms = await supabaseService.fetchActiveCoopRooms(20);
+    rooms.forEach((r) => get().applyRealtimeCoopRoom(r));
+  },
+
+  applyRealtimeCoopRoom: (room) => {
+    const mapped: GardenItem = {
+      id: room.id,
+      name: room.name,
+      date: room.created_at
+        ? `${new Date(room.created_at).getDate()}/${new Date(room.created_at).getMonth() + 1}`
+        : 'Hôm nay',
+      mode: room.mode,
+      backdropColor: room.backdrop_color || colors.yellow,
+      joinCode: room.join_code,
+      memberCount: Array.isArray(room.members) ? room.members.length : 1,
+      maxMembers: room.max_members || 4,
+      status: room.status || 'active',
+      members: Array.isArray(room.members) ? room.members : [],
+      strips: Array.isArray(room.strips) ? room.strips : [],
+      sheetSlots:
+        Array.isArray(room.sheet_slots) && room.sheet_slots.length === 4
+          ? room.sheet_slots
+          : [{ index: 0 }, { index: 1 }, { index: 2 }, { index: 3 }],
+    };
+
+    set((state) => {
+      const exists = state.events.some((e) => e.id === mapped.id);
+      return {
+        events: exists
+          ? state.events.map((e) => (e.id === mapped.id ? mapped : e))
+          : [mapped, ...state.events],
+      };
+    });
   },
 }));

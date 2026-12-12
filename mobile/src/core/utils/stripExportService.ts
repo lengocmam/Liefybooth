@@ -78,14 +78,15 @@ function drawStylizedPhotoSlot(
 }
 
 /**
- * Xuất dải ảnh Photobooth 4 khung thành file PNG độ nét cao
+ * Xuất dải ảnh Photobooth 4 khung thành file PNG độ nét cao (crop chuẩn cover không méo, giữ đủ họa tiết & filter)
  */
 export async function exportStripToImage(
   strip: StripItem,
   eventName: string,
   eventDate: string,
   index: number = 1,
-  twinStrips: boolean = false
+  twinStrips: boolean = false,
+  extra?: { pattern?: string; filter?: string }
 ): Promise<boolean> {
   const filename = `leafybooth_${eventName.replace(/\s+/g, '_')}_dai_${strip.authorName}_${index}${twinStrips ? '_twin' : ''}.png`;
 
@@ -109,10 +110,68 @@ export async function exportStripToImage(
           )
         : [null, null, null, null];
 
+      const getCanvasFilterString = (filterName?: string): string => {
+        switch (filterName) {
+          case 'bw':
+            return 'grayscale(100%) contrast(115%)';
+          case 'haru_blue':
+            return 'brightness(108%) saturate(92%) hue-rotate(185deg)';
+          case 'warm':
+            return 'sepia(35%) saturate(125%) contrast(102%)';
+          case 'cool':
+            return 'saturate(85%) hue-rotate(200deg)';
+          case 'sakura':
+            return 'brightness(106%) saturate(110%) hue-rotate(330deg)';
+          default:
+            return 'none';
+        }
+      };
+
       const drawSingleStripAt = async (offsetX: number) => {
-        // 1. Nền dải ảnh Sticker Pop
+        // 1. Nền dải ảnh màu trơn sạch
         ctx.fillStyle = strip.stripColor || '#FF8FC7';
         ctx.fillRect(offsetX, 0, singleWidth, canvas.height);
+
+        // 1b. Họa tiết nền người dùng đã chọn (pattern)
+        if (extra?.pattern && extra.pattern !== 'solid' && extra.pattern !== 'none') {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(offsetX, 0, singleWidth, canvas.height);
+          ctx.clip();
+          if (extra.pattern === 'dots') {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+            for (let x = offsetX + 18 * scale; x < offsetX + singleWidth; x += 32 * scale) {
+              for (let y = 18 * scale; y < canvas.height; y += 32 * scale) {
+                ctx.beginPath();
+                ctx.arc(x, y, 4.5 * scale, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+          } else if (extra.pattern === 'stripes') {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.08)';
+            for (let x = offsetX; x < offsetX + singleWidth; x += 36 * scale) {
+              ctx.fillRect(x, 0, 10 * scale, canvas.height);
+            }
+          } else {
+            const symMap: Record<string, string> = {
+              hearts: '💖',
+              stars: '⭐',
+              sparkles: '✦',
+              cherries: '🌸',
+              clover: '🍀',
+            };
+            const sym = symMap[extra.pattern];
+            if (sym) {
+              ctx.font = `${18 * scale}px sans-serif`;
+              ctx.textAlign = 'center';
+              for (let y = 36 * scale; y < canvas.height - 20 * scale; y += 72 * scale) {
+                ctx.fillText(sym, offsetX + 16 * scale, y);
+                ctx.fillText(sym, offsetX + singleWidth - 16 * scale, y + 32 * scale);
+              }
+            }
+          }
+          ctx.restore();
+        }
 
         // Viền dày Sticker Pop
         ctx.strokeStyle = '#111111';
@@ -129,12 +188,13 @@ export async function exportStripToImage(
         ctx.fillStyle = '#262626';
         ctx.fillText(`${eventName} · ${eventDate}`, offsetX + singleWidth / 2, 64 * scale);
 
-        // 3. 4 khung ảnh
+        // 3. 4 khung ảnh (crop chuẩn object-fit: cover — KHÔNG BAO GIỜ kéo méo khuôn mặt!)
         const photoWidth = 380 * scale;
         const photoHeight = 240 * scale;
         const startX = offsetX + 30 * scale;
         const startY = 82 * scale;
         const gap = 18 * scale;
+        const cssFilter = getCanvasFilterString(extra?.filter);
 
         for (let i = 0; i < 4; i++) {
           const y = startY + i * (photoHeight + gap);
@@ -143,11 +203,32 @@ export async function exportStripToImage(
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(startX, y, photoWidth, photoHeight);
 
+          const dx = startX + 4 * scale;
+          const dy = y + 4 * scale;
+          const dw = photoWidth - 8 * scale;
+          const dh = photoHeight - 8 * scale;
+
           let imageDrawn = false;
           const img = preloadedImages[i];
-          if (img) {
+          if (img && img.width > 0 && img.height > 0) {
             try {
-              ctx.drawImage(img, startX + 4 * scale, y + 4 * scale, photoWidth - 8 * scale, photoHeight - 8 * scale);
+              const imgRatio = img.width / img.height;
+              const boxRatio = dw / dh;
+              let sx = 0;
+              let sy = 0;
+              let sw = img.width;
+              let sh = img.height;
+              if (imgRatio > boxRatio) {
+                sw = img.height * boxRatio;
+                sx = (img.width - sw) / 2;
+              } else {
+                sh = img.width / boxRatio;
+                sy = (img.height - sh) / 2;
+              }
+              ctx.save();
+              ctx.filter = cssFilter;
+              ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+              ctx.restore();
               imageDrawn = true;
             } catch {
               imageDrawn = false;
@@ -155,7 +236,7 @@ export async function exportStripToImage(
           }
 
           if (!imageDrawn) {
-            drawStylizedPhotoSlot(ctx, startX + 4 * scale, y + 4 * scale, photoWidth - 8 * scale, photoHeight - 8 * scale, i, strip.authorName);
+            drawStylizedPhotoSlot(ctx, dx, dy, dw, dh, i, strip.authorName);
           }
 
           // Viền từng khung ảnh
@@ -1064,4 +1145,159 @@ export async function exportStudioFrameToImage(options: {
     }
   }
   return true;
+}
+
+/**
+ * Xuất thẻ Story dọc tỷ lệ 9:16 (1080×1920) đặt dải Photobooth 4 ô nổi giữa nền tối sang trọng
+ * để chia sẻ ngay lên Instagram Story / TikTok / Facebook Story.
+ */
+export async function exportStoryCard9x16(options: {
+  photos: string[];
+  frameColor: string;
+  pattern?: string;
+  caption?: string;
+  authorName?: string;
+}): Promise<boolean> {
+  const filename = `LeafyBooth_Story_9x16_${Date.now()}.png`;
+  if (Platform.OS !== 'web' || typeof document === 'undefined') {
+    return true;
+  }
+
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1080;
+    canvas.height = 1920;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+
+    const frameHex = options.frameColor || '#FF8FC7';
+
+    // 1. Nền Midnight OLED kèm ánh sáng Radial Glow theo màu khung
+    ctx.fillStyle = '#08090D';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const glow = ctx.createRadialGradient(540, 880, 80, 540, 880, 760);
+    glow.addColorStop(0, `${frameHex}55`);
+    glow.addColorStop(1, 'rgba(8, 9, 13, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // 2. Dải Photobooth 4 ô ở chính giữa (500×1460)
+    const stripW = 500;
+    const stripH = 1460;
+    const stripX = (canvas.width - stripW) / 2;
+    const stripY = 170;
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = 45;
+    ctx.shadowOffsetY = 20;
+    ctx.fillStyle = frameHex;
+    ctx.fillRect(stripX, stripY, stripW, stripH);
+    ctx.restore();
+
+    // 3. Họa tiết nền dải ảnh (khớp 100% các pattern người dùng đã chọn)
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(stripX, stripY, stripW, stripH);
+    ctx.clip();
+
+    if (options.pattern === 'dots') {
+      ctx.fillStyle = 'rgba(0,0,0,0.12)';
+      for (let x = stripX + 18; x < stripX + stripW; x += 36) {
+        for (let y = stripY + 18; y < stripY + stripH; y += 36) {
+          ctx.beginPath();
+          ctx.arc(x, y, 5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    } else if (options.pattern === 'stripes') {
+      ctx.fillStyle = 'rgba(0,0,0,0.08)';
+      for (let x = stripX; x < stripX + stripW; x += 42) {
+        ctx.fillRect(x, stripY, 12, stripH);
+      }
+    } else if (
+      options.pattern === 'hearts' ||
+      options.pattern === 'stars' ||
+      options.pattern === 'sparkles' ||
+      options.pattern === 'cherries' ||
+      options.pattern === 'clover'
+    ) {
+      const iconMap: Record<string, string> = {
+        hearts: '💖',
+        stars: '⭐',
+        sparkles: '✦',
+        cherries: '🌸',
+        clover: '🍀',
+      };
+      const sym = iconMap[options.pattern] || '✨';
+      ctx.font = '24px sans-serif';
+      for (let y = stripY + 42; y < stripY + stripH - 40; y += 90) {
+        ctx.fillText(sym, stripX + 16, y);
+        ctx.fillText(sym, stripX + stripW - 44, y + 40);
+      }
+    }
+    ctx.restore();
+
+    // 4. Vẽ 4 ô ảnh bên trong dải
+    const padX = 28;
+    const padTop = 34;
+    const gap = 22;
+    const photoW = stripW - padX * 2;
+    const photoH = 310;
+
+    for (let i = 0; i < 4; i++) {
+      const px = stripX + padX;
+      const py = stripY + padTop + i * (photoH + gap);
+      ctx.fillStyle = '#181A22';
+      ctx.fillRect(px, py, photoW, photoH);
+
+      const uri = options.photos[i] || options.photos[0];
+      if (uri) {
+        const img = await loadImageSafe(uri);
+        if (img && img.width > 0 && img.height > 0) {
+          const imgRatio = img.width / img.height;
+          const boxRatio = photoW / photoH;
+          let sx = 0;
+          let sy = 0;
+          let sw = img.width;
+          let sh = img.height;
+          if (imgRatio > boxRatio) {
+            sw = img.height * boxRatio;
+            sx = (img.width - sw) / 2;
+          } else {
+            sh = img.width / boxRatio;
+            sy = (img.height - sh) / 2;
+          }
+          ctx.drawImage(img, sx, sy, sw, sh, px, py, photoW, photoH);
+        } else {
+          drawStylizedPhotoSlot(ctx, px, py, photoW, photoH, i, options.authorName || 'Leafy');
+        }
+      }
+    }
+
+    // 5. Watermark LEAFY BOOTH tinh tế dưới đáy dải
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#111111';
+    ctx.font = '900 26px sans-serif';
+    ctx.fillText('🌿 LEAFY BOOTH', canvas.width / 2, stripY + stripH - 42);
+
+    // 6. Chữ ký nhẹ phía dưới Story
+    if (options.caption || options.authorName) {
+      ctx.fillStyle = 'rgba(255,255,255,0.82)';
+      ctx.font = '700 28px sans-serif';
+      ctx.fillText(
+        options.caption || `Chụp bởi ${options.authorName}`,
+        canvas.width / 2,
+        stripY + stripH + 85
+      );
+    }
+
+    const dataUrl = canvas.toDataURL('image/png');
+    downloadDataUrlOnWeb(dataUrl, filename);
+    return true;
+  } catch (e) {
+    console.error('Lỗi khi xuất Story 9:16:', e);
+    return false;
+  }
 }

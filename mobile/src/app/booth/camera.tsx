@@ -30,10 +30,12 @@ import {
   triggerHaptic,
 } from '../../features/booth/services/soundService';
 import { useStudioStore } from '../../features/studio/hooks/useStudioStore';
+import { useGardenStore } from '../../features/garden/hooks/useGardenStore';
 import { POSE_COLLECTIONS } from '../../features/booth/constants/poseGuides';
+import { selectOptimalPictureSize } from '../../core/utils/imageQualityService';
 
-const CAPTURE_QUALITY = 0.85;
-const CAPTURE_RETRY_QUALITY = 0.78;
+const CAPTURE_QUALITY = 0.92;
+const CAPTURE_RETRY_QUALITY = 0.82;
 const CAPTURE_TIMEOUT_MS = 4500;
 
 export default function BoothCameraScreen() {
@@ -65,9 +67,13 @@ export default function BoothCameraScreen() {
   const toggleMirror = useBoothStore((s) => s.toggleMirror);
   const toggleSound = useBoothStore((s) => s.toggleSound);
   const setRecordedVideoUri = useBoothStore((s) => s.setRecordedVideoUri);
+  const coopContext = useBoothStore((s) => s.coopContext);
+  const setCoopContext = useBoothStore((s) => s.setCoopContext);
+  const [coopCapturedMap, setCoopCapturedMap] = useState<Record<number, string>>({});
 
   const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
   const [isCameraReady, setIsCameraReady] = useState(false);
+  const [optimalPictureSize, setOptimalPictureSize] = useState<string | undefined>(undefined);
   const isCameraReadyRef = useRef(false);
   const isCapturingRef = useRef(false);
   const [focusMode, setFocusMode] = useState<FocusMode>('off'); // 'off' = continuous autofocus
@@ -144,6 +150,7 @@ export default function BoothCameraScreen() {
     } else {
       isCancelledRef.current = false;
     }
+    setOptimalPictureSize(undefined);
   }, [isCameraActive, cameraFacing, shootingMode]);
 
   // Yêu cầu quyền camera khi mở & xử lý retake
@@ -172,6 +179,18 @@ export default function BoothCameraScreen() {
     isCameraReadyRef.current = true;
     if (isMountedRef.current) {
       setIsCameraReady(true);
+    }
+    // Tự động chọn độ phân giải cảm biến tối ưu 2K–3K (tỷ lệ 4:3) trên Android/iOS
+    if (Platform.OS !== 'web' && cameraRef.current?.getAvailablePictureSizesAsync) {
+      cameraRef.current
+        .getAvailablePictureSizesAsync()
+        .then((sizes) => {
+          const best = selectOptimalPictureSize(sizes, '4:3');
+          if (best && isMountedRef.current) {
+            setOptimalPictureSize(best);
+          }
+        })
+        .catch(() => {});
     }
   }, []);
 
@@ -282,6 +301,8 @@ export default function BoothCameraScreen() {
       }
     } finally {
       isCapturingRef.current = false;
+      // Nhả khóa nét về continuous autofocus mượt mà sau khi chụp xong
+      if (isMountedRef.current) setFocusMode('off');
     }
 
     if (!photoUri) {
@@ -313,6 +334,10 @@ export default function BoothCameraScreen() {
         return;
       }
       setCountdown(sec);
+      if (sec === 1) {
+        // Khóa nét trước 1 nhịp (Pre-focus lock) giúp khuôn mặt căng nét khi màn trập đóng
+        setFocusMode('on');
+      }
       if (soundEnabled) {
         playCountdownBeep(sec === 1);
       } else {
@@ -399,6 +424,9 @@ export default function BoothCameraScreen() {
           return;
         }
         setCountdown(sec);
+        if (sec === 1) {
+          setFocusMode('on');
+        }
         if (soundEnabled) {
           playCountdownBeep(sec === 1);
         } else {
@@ -575,8 +603,86 @@ export default function BoothCameraScreen() {
     }
   };
 
+  // Chụp các ô Co-op Photobooth 2+2 thật bằng Camera & đồng bộ Realtime về phòng Co-op
+  const startCoopCaptureSequence = async () => {
+    if (isShooting || isCapturingRef.current || !coopContext) return;
+    const targets = coopContext.targetSlotIndices;
+    if (!targets || targets.length === 0) return;
+
+    setIsShooting(true);
+    isCancelledRef.current = false;
+
+    const tickDelay = shotInterval === 1 ? 650 : 750;
+    const interShotDelay = shotInterval === 1 ? 300 : 450;
+    const capturedMap: Record<number, string> = {};
+
+    for (let i = 0; i < targets.length; i++) {
+      const slotIdx = targets[i];
+      if (isCancelledRef.current || !isMountedRef.current) {
+        setIsShooting(false);
+        return;
+      }
+      setCurrentShotIndex(slotIdx);
+
+      // Chế độ chụp 1-chạm (instant) bỏ qua đếm ngược, chế độ timer đếm ngược chuẩn
+      if (shootingMode !== 'instant') {
+        for (let sec = shotInterval; sec > 0; sec--) {
+          if (isCancelledRef.current || !isMountedRef.current) {
+            setIsShooting(false);
+            return;
+          }
+          setCountdown(sec);
+          if (soundEnabled) {
+            playCountdownBeep(sec === 1);
+          } else {
+            triggerHaptic(20);
+          }
+          await safeDelay(tickDelay);
+        }
+      }
+
+      if (isCancelledRef.current || !isMountedRef.current) {
+        setIsShooting(false);
+        return;
+      }
+      setCountdown(null);
+      const uri = await takeSinglePhoto(slotIdx, true);
+      if (!uri) {
+        setIsShooting(false);
+        Alert.alert('Camera đang bận', 'Không thể chụp ô Co-op này. Bạn vui lòng bấm chụp lại nhé.');
+        return;
+      }
+
+      capturedMap[slotIdx] = uri;
+      setCoopCapturedMap((prev) => ({ ...prev, [slotIdx]: uri }));
+
+      if (i < targets.length - 1) {
+        await safeDelay(interShotDelay);
+      }
+    }
+
+    if (isCancelledRef.current || !isMountedRef.current) {
+      setIsShooting(false);
+      return;
+    }
+
+    setIsFinishingSequence(true);
+    const roomId = coopContext.roomId;
+    await useGardenStore.getState().fillMultipleSheetSlots(roomId, capturedMap);
+    setCoopContext(null);
+    setCoopCapturedMap({});
+
+    if (isMountedRef.current) {
+      setIsShooting(false);
+      setIsFinishingSequence(false);
+      router.replace(`/garden/${roomId}` as any);
+    }
+  };
+
   const handleShutterPress = () => {
-    if (retakeIndex !== null) {
+    if (coopContext) {
+      startCoopCaptureSequence();
+    } else if (retakeIndex !== null) {
       handleRetakeSingleShot();
     } else if (shootingMode === 'video') {
       handleToggleVideoRecording();
@@ -600,7 +706,8 @@ export default function BoothCameraScreen() {
     [poseCategory]
   );
   const currentPoseStep = currentPoseCollection?.steps[currentShotIndex] || currentPoseCollection?.steps[0];
-  const effectiveBgColor = frameColor || activeCustomFrame?.color || selectedBackdrop?.color || colors.pink;
+  const effectiveBgColor =
+    coopContext?.backdropColor || frameColor || activeCustomFrame?.color || selectedBackdrop?.color || colors.pink;
 
   return (
     <View style={[styles.container, { paddingTop: Math.max(insets.top, 10), paddingBottom: Math.max(insets.bottom, 14) }]}>
@@ -723,6 +830,25 @@ export default function BoothCameraScreen() {
           </Pressable>
         </View>
       </View>
+
+      {/* Banner Co-op Photobooth 2+2 (Chỉ hiện khi đang chụp ghép đôi cho phòng chung) */}
+      {coopContext && (
+        <View style={styles.retakeBanner}>
+          <Text style={styles.retakeBannerTitle} numberOfLines={1}>
+            🤝 Co-op {coopContext.roomName} · Ô {coopContext.targetSlotIndices.map((i) => i + 1).join(' & ')}
+          </Text>
+          <Pressable
+            onPress={() => {
+              const rid = coopContext.roomId;
+              setCoopContext(null);
+              router.replace(`/garden/${rid}` as any);
+            }}
+            style={styles.retakeCancelBtn}
+          >
+            <Text style={styles.retakeCancelBtnText}>✕</Text>
+          </Pressable>
+        </View>
+      )}
 
       {/* Banner Smart Retake (Chỉ xuất hiện khi đang chụp lại 1 ô) */}
       {retakeIndex !== null && (
@@ -859,11 +985,15 @@ export default function BoothCameraScreen() {
               ]}
               active={isCameraActive}
               facing={cameraFacing}
+              flash={ringLightMode !== 'off' ? (cameraFacing === 'front' ? 'screen' : 'on') : 'off'}
               mirror={isMirrored}
               animateShutter={false}
               mode={shootingMode === 'video' ? 'video' : 'picture'}
+              ratio="4:3"
+              pictureSize={optimalPictureSize}
               videoQuality="1080p"
               videoBitrate={10_000_000}
+              videoStabilizationMode="auto"
               autofocus={focusMode}
               onCameraReady={handleCameraReady}
               onMountError={handleCameraMountError}
@@ -926,9 +1056,12 @@ export default function BoothCameraScreen() {
 
           {/* Cột Dải Ảnh Mini Tinh Tế Docked Mép Phải Khung Ngắm */}
           <View style={[styles.dockedLiveStrip, { backgroundColor: effectiveBgColor }]}>
-            <Text style={styles.dockedLiveStripBrand}>LB</Text>
+            <Text style={styles.dockedLiveStripBrand}>{coopContext ? 'CO-OP' : 'LB'}</Text>
             {[0, 1, 2, 3].map((slotIdx) => {
-              const hasPhoto = capturedPhotos.length > slotIdx;
+              const coopUri =
+                coopCapturedMap[slotIdx] || coopContext?.existingSlots?.[slotIdx]?.photoUrl;
+              const displayUri = coopContext ? coopUri : capturedPhotos[slotIdx];
+              const hasPhoto = Boolean(displayUri);
               const isCurrent = isShooting && currentShotIndex === slotIdx;
 
               return (
@@ -941,7 +1074,7 @@ export default function BoothCameraScreen() {
                 >
                   {hasPhoto ? (
                     <ExpoImage
-                      source={{ uri: capturedPhotos[slotIdx] }}
+                      source={{ uri: displayUri }}
                       style={styles.dockedSlotImg}
                       contentFit="cover"
                       cachePolicy="memory-disk"

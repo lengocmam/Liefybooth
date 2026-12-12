@@ -14,12 +14,13 @@ import {
   Modal,
 } from 'react-native';
 import { Image as ExpoImage } from 'expo-image';
+import { captureRef } from 'react-native-view-shot';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import * as MediaLibrary from 'expo-media-library';
 import { colors } from '../../core/theme/colors';
 import { theme } from '../../core/theme/theme';
-import { exportStripToImage } from '../../core/utils/stripExportService';
+import { exportStripToImage, exportStoryCard9x16 } from '../../core/utils/stripExportService';
 import { DEFAULT_BACKDROPS } from '../../core/constants';
 import { useBoothStore, StripFilter } from '../../features/booth/hooks/useBoothStore';
 import { useMomentsStore } from '../../features/moments/hooks/useMomentsStore';
@@ -55,7 +56,8 @@ export default function BoothResultScreen() {
   const [isSendingToLeafy, setIsSendingToLeafy] = useState(false);
   const [selectedSlotForRetake, setSelectedSlotForRetake] = useState<number | null>(null);
 
-  // Hiệu ứng in ảnh Photobooth (Printing Animation)
+  // Hiệu ứng in ảnh Photobooth (Printing Animation) & Ref xuất ảnh PNG hoàn chỉnh trên Native
+  const stripCaptureRef = useRef<any>(null);
   const printAnim = useRef(new Animated.Value(-80)).current;
   const printOpacity = useRef(new Animated.Value(0)).current;
   const [showPrintedBadge, setShowPrintedBadge] = useState(true);
@@ -211,16 +213,43 @@ export default function BoothResultScreen() {
             createdAt: 'Vừa xong',
           },
           'LEAFY BOOTH',
-          '2026.11.02',
+          new Date().toLocaleDateString('vi-VN'),
           1,
-          twinStripMode
+          twinStripMode,
+          { pattern: effectivePattern, filter }
         );
       } else {
+        // Ẩn nút "↺ Đổi" trước khi chụp để file xuất sạch sẽ 100%
+        if (selectedSlotForRetake !== null) {
+          setSelectedSlotForRetake(null);
+          await new Promise((r) => setTimeout(r, 80));
+        }
+
         const { status } = await MediaLibrary.requestPermissionsAsync();
         if (status === 'granted') {
-          for (const uri of displayPhotos) {
-            if (uri && !uri.startsWith('http')) {
-              await MediaLibrary.saveToLibraryAsync(uri);
+          let savedComposite = false;
+          if (stripCaptureRef.current) {
+            try {
+              const compositeUri = await captureRef(stripCaptureRef, {
+                format: 'png',
+                quality: 1,
+                result: 'tmpfile',
+              });
+              if (compositeUri) {
+                await MediaLibrary.saveToLibraryAsync(compositeUri);
+                savedComposite = true;
+              }
+            } catch {
+              savedComposite = false;
+            }
+          }
+
+          // Fallback lưu từng ảnh gốc nếu ViewShot không sẵn sàng
+          if (!savedComposite) {
+            for (const uri of displayPhotos) {
+              if (uri && !uri.startsWith('http')) {
+                await MediaLibrary.saveToLibraryAsync(uri);
+              }
             }
           }
         }
@@ -316,7 +345,7 @@ export default function BoothResultScreen() {
       (currentActiveFrame?.color || currentFrameColor || currentBackdrop?.color || colors.pink);
 
     if (viewMode === 'video' && recordedVideoUri) {
-      sendMoment(actualPhotos[0], 'LEAFY BOOTH', {
+      const sentVideo = sendMoment(actualPhotos[0], 'LEAFY BOOTH', {
         stripPhotos: actualPhotos,
         frameColor: effectiveBgColor,
         frameName: 'LEAFY BOOTH',
@@ -324,6 +353,7 @@ export default function BoothResultScreen() {
         filter: 'original',
       });
       setIsSendingToLeafy(false);
+      if (!sentVideo) return;
       Alert.alert(
         'Đã treo Video lên Bức tường Leafy! 🎥🎉',
         'Video K-Booth Live Clip đã được ghim thành công lên Widget & Bức tường Leafybooth của bạn bè!',
@@ -358,7 +388,7 @@ export default function BoothResultScreen() {
     const effectiveGradientTheme = currentActiveFrame?.gradientTheme;
     const effectiveName = currentTitle || 'LEAFY BOOTH';
 
-    sendMoment(actualPhotos[0], effectiveName, {
+    const sentStrip = sendMoment(actualPhotos[0], effectiveName, {
       stripPhotos: actualPhotos,
       frameColor: effectiveBgColor,
       frameName: 'LEAFY BOOTH',
@@ -374,6 +404,7 @@ export default function BoothResultScreen() {
       gradientTheme: effectiveGradientTheme,
     });
     setIsSendingToLeafy(false);
+    if (!sentStrip) return;
 
     Alert.alert(
       'Đã treo lên Bức tường Leafy! 🌿🎉',
@@ -875,7 +906,7 @@ export default function BoothResultScreen() {
 
             <Text style={styles.retakeHintText}>💡 Chạm ô để chụp lại</Text>
 
-            {/* Dải ảnh chính với hiệu ứng in ảnh từ khe trượt xuống */}
+            {/* Dải ảnh chính với hiệu ứng in ảnh từ khe trượt xuống + ViewShot ref xuất PNG HD */}
             <Animated.View
               style={[
                 styles.stripPresentationWrapper,
@@ -885,19 +916,21 @@ export default function BoothResultScreen() {
                 },
               ]}
             >
-              {twinStripMode ? (
-                <View style={styles.twinStripsContainer}>
-                  {renderSingleStrip(1)}
-                  <View style={styles.twinCutDivider}>
-                    <Text style={styles.twinCutIcon}>✂️</Text>
-                    <View style={styles.twinDashedLine} />
-                    <Text style={styles.twinCutIcon}>✂️</Text>
+              <View ref={stripCaptureRef} collapsable={false}>
+                {twinStripMode ? (
+                  <View style={styles.twinStripsContainer}>
+                    {renderSingleStrip(1)}
+                    <View style={styles.twinCutDivider}>
+                      <Text style={styles.twinCutIcon}>✂️</Text>
+                      <View style={styles.twinDashedLine} />
+                      <Text style={styles.twinCutIcon}>✂️</Text>
+                    </View>
+                    {renderSingleStrip(2)}
                   </View>
-                  {renderSingleStrip(2)}
-                </View>
-              ) : (
-                renderSingleStrip(1)
-              )}
+                ) : (
+                  renderSingleStrip(1)
+                )}
+              </View>
             </Animated.View>
 
             {/* Thanh chọn Khung & Nền Photobooth trực tiếp */}
@@ -1218,6 +1251,48 @@ export default function BoothResultScreen() {
         >
           <Text style={styles.dockIconBtnEmoji}>{isSaving ? '⏳' : '💾'}</Text>
         </Pressable>
+
+        {/* Nút Xuất Story 9:16 (TikTok / IG Story) */}
+        {viewMode === 'strip' && (
+          <Pressable
+            onPress={async () => {
+              playShutterSound();
+              if (Platform.OS === 'web') {
+                await exportStoryCard9x16({
+                  photos: displayPhotos,
+                  frameColor: effectiveBgColor,
+                  pattern: effectivePattern,
+                  caption: stripTitle || 'LEAFY BOOTH',
+                });
+              } else if (stripCaptureRef.current) {
+                if (selectedSlotForRetake !== null) {
+                  setSelectedSlotForRetake(null);
+                  await new Promise((r) => setTimeout(r, 80));
+                }
+                const { status } = await MediaLibrary.requestPermissionsAsync();
+                if (status === 'granted') {
+                  const uri = await captureRef(stripCaptureRef, {
+                    format: 'png',
+                    quality: 1,
+                    result: 'tmpfile',
+                  });
+                  if (uri) await MediaLibrary.saveToLibraryAsync(uri);
+                }
+              }
+              Alert.alert(
+                'Đã xuất ảnh Story HD! 📲✨',
+                'Dải ảnh sắc nét kèm màu khung & họa tiết đã sẵn sàng chia sẻ lên Instagram Story hoặc TikTok!'
+              );
+            }}
+            style={({ pressed }) => [
+              styles.dockIconBtn,
+              { transform: [{ scale: pressed ? 0.92 : 1 }] },
+            ]}
+            hitSlop={6}
+          >
+            <Text style={styles.dockIconBtnEmoji}>📲</Text>
+          </Pressable>
+        )}
 
         {/* Nút Studio Khung */}
         <Pressable

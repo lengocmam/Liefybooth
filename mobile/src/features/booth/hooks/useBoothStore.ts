@@ -28,6 +28,14 @@ export interface ActiveCustomFrameData {
   gradientTheme?: string;
 }
 
+export interface CoopCaptureContext {
+  roomId: string;
+  roomName: string;
+  targetSlotIndices: number[]; // Các ô trống người dùng sẽ chụp (ví dụ [2, 3] hoặc [1])
+  existingSlots: Record<number, { photoUrl: string; userName?: string }>;
+  backdropColor: string;
+}
+
 interface BoothState {
   // Nền được chọn
   selectedBackdrop: BackdropItem;
@@ -87,6 +95,10 @@ interface BoothState {
   // Video quay K-Booth Live Clip
   recordedVideoUri: string | null;
   setRecordedVideoUri: (uri: string | null) => void;
+
+  // Chế độ chụp ghép đôi từ xa (Co-op Photobooth 2+2)
+  coopContext: CoopCaptureContext | null;
+  setCoopContext: (ctx: CoopCaptureContext | null) => void;
 
   // Reset toàn bộ phiên chụp
   resetBooth: () => void;
@@ -223,6 +235,9 @@ export const useBoothStore = create<BoothState>((set) => ({
   recordedVideoUri: null,
   setRecordedVideoUri: (uri) => set({ recordedVideoUri: uri }),
 
+  coopContext: null,
+  setCoopContext: (ctx) => set({ coopContext: ctx }),
+
   resetBooth: () =>
     set({
       capturedPhotos: [],
@@ -236,6 +251,7 @@ export const useBoothStore = create<BoothState>((set) => ({
       activeCustomFrame: null,
       stripTitle: '',
       twinStripMode: false,
+      coopContext: null,
       barcodeNumber: `#LB-${Math.floor(1000 + Math.random() * 9000)}`,
       stampType: 'leafy_certified',
     }),

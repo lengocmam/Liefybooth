@@ -28,6 +28,7 @@ import { useMomentsStore, MomentItem, TEST_ACCOUNTS, UserAccount } from '../hook
 import { playShutterSound } from '../../booth/services/soundService';
 import { useChatStore } from '../../chat/hooks/useChatStore';
 import { ChatModal } from '../../chat/components/ChatModal';
+import { MemoryCalendarModal } from './MemoryCalendarModal';
 
 const REACTION_BG_COLORS: Record<string, string> = {
   '❤️': colors.yellow,
@@ -78,6 +79,7 @@ export const PickView: React.FC<PickViewProps> = ({ onCloseFeed, pullDownPanResp
 
   const router = useRouter();
   const [showMemoriesModal, setShowMemoriesModal] = useState(false);
+  const [showCalendarModal, setShowCalendarModal] = useState(false);
   const [showFriendFilterModal, setShowFriendFilterModal] = useState(false);
   const [showAccountSwitchModal, setShowAccountSwitchModal] = useState(false);
   const [selectedMemoryMoment, setSelectedMemoryMoment] = useState<MomentItem | null>(null);
@@ -1246,6 +1248,20 @@ export const PickView: React.FC<PickViewProps> = ({ onCloseFeed, pullDownPanResp
           <Text style={styles.locketTopStudioBtnText}>🎨 Khung</Text>
         </Pressable>
 
+        {/* Nút Lịch Kỷ Niệm (Memory Calendar) tối giản 1 icon */}
+        <Pressable
+          onPress={() => {
+            playShutterSound();
+            setShowCalendarModal(true);
+          }}
+          style={({ pressed }) => [
+            styles.locketTopCircleBtn,
+            { backgroundColor: '#1E212B', transform: [{ scale: pressed ? 0.92 : 1 }] },
+          ]}
+        >
+          <Text style={{ fontSize: 15 }}>📅</Text>
+        </Pressable>
+
         {/* Nút Avatar tài khoản "M 🌳" */}
         <Pressable
           onPress={() => setShowAccountSwitchModal(true)}
@@ -2255,6 +2271,19 @@ export const PickView: React.FC<PickViewProps> = ({ onCloseFeed, pullDownPanResp
       </Modal>
 
       {/* MODAL TRÒ CHUYỆN / NHẮN TIN TRỰC TIẾP VỚI BẠN BÈ */}
+      <MemoryCalendarModal
+        visible={showCalendarModal}
+        moments={moments}
+        onClose={() => setShowCalendarModal(false)}
+        onSelectMoment={(momentId) => {
+          setActiveSenderFilter('all');
+          const idx = moments.findIndex((m) => m.id === momentId);
+          if (idx >= 0) {
+            setActiveMomentIndex(idx);
+          }
+        }}
+      />
+
       <ChatModal />
     </View>
   );

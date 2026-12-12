@@ -22,13 +22,15 @@ import {
   exportTicketToImage,
 } from '../../core/utils/stripExportService';
 import { useGardenStore, StripItem } from '../../features/garden/hooks/useGardenStore';
+import { useBoothStore } from '../../features/booth/hooks/useBoothStore';
+import { useMomentsStore } from '../../features/moments/hooks/useMomentsStore';
 
 export default function GardenDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const insets = useSafeAreaInsets();
   const router = useRouter();
 
-  const { events, fillSheetSlot, addStripToAlbum } = useGardenStore();
+  const { events, addStripToAlbum, publishCompletedCoopToWall } = useGardenStore();
   const event = events.find((e) => e.id === id) || events[0];
 
   const [activeTab, setActiveTab] = useState<'album' | 'members'>('album');
@@ -94,26 +96,66 @@ export default function GardenDetailScreen() {
     }
   };
 
-  // Chế độ B: Chụp 1 ô co-op
-  const handleShootSharedSlot = () => {
-    const emptySlotIdx = event.sheetSlots.findIndex((s) => !s.photoUrl);
-    const targetIdx = emptySlotIdx !== -1 ? emptySlotIdx : 2;
+  const emptySlotIndices = event.sheetSlots
+    .filter((s) => !s.photoUrl)
+    .map((s) => s.index);
 
-    const mockPhoto = `https://picsum.photos/seed/coop_${Date.now()}/400/400`;
-    fillSheetSlot(event.id, targetIdx, mockPhoto);
-    Alert.alert('Thành công', `Đã chụp và ghép ảnh vào ô số ${targetIdx + 1}!`);
+  // Chế độ B: Mở Camera thật chụp Co-op (1 ô chỉ định hoặc 2 ô Co-op 2+2)
+  const launchCoopCamera = (targetIndices: number[]) => {
+    if (targetIndices.length === 0) return;
+    const existingSlots: Record<number, { photoUrl: string; userName?: string }> = {};
+    event.sheetSlots.forEach((s) => {
+      if (s.photoUrl) {
+        existingSlots[s.index] = { photoUrl: s.photoUrl, userName: s.userName };
+      }
+    });
+
+    const booth = useBoothStore.getState();
+    booth.resetBooth();
+    booth.setFrameColor(event.backdropColor || colors.yellow);
+    booth.setCoopContext({
+      roomId: event.id,
+      roomName: event.name,
+      targetSlotIndices: targetIndices,
+      existingSlots,
+      backdropColor: event.backdropColor || colors.yellow,
+    });
+    router.push('/booth/camera' as any);
   };
 
-  // Chế độ A: Chụp dải ảnh vào album
+  const handleShootSharedSlot = () => {
+    if (emptySlotIndices.length === 0) {
+      const ok = publishCompletedCoopToWall(event.id);
+      if (ok) {
+        Alert.alert(
+          'Đã treo dải Co-op lên Leafy! 🌿🎉',
+          'Dải ảnh ghép đôi 4 ô đã được đăng lên Bức tường khoảnh khắc và cập nhật Widget!',
+          [
+            {
+              text: 'Xem trên Bức tường 🌿',
+              onPress: () => {
+                useMomentsStore.getState().setViewMode('pick');
+                router.navigate('/(tabs)/moments' as any);
+              },
+            },
+            { text: 'Ở lại phòng', style: 'cancel' },
+          ]
+        );
+      }
+      return;
+    }
+
+    // Mặc định chụp tối đa 2 ô trống (Co-op 2+2) cho mượt và nhanh
+    const targets = emptySlotIndices.slice(0, 2);
+    launchCoopCamera(targets);
+  };
+
+  // Chế độ A: Mở Camera Photobooth thật cho album
   const handleShootForAlbum = () => {
-    const mockPhotos = [
-      `https://picsum.photos/seed/my_s1_${Date.now()}/300/300`,
-      `https://picsum.photos/seed/my_s2_${Date.now()}/300/300`,
-      `https://picsum.photos/seed/my_s3_${Date.now()}/300/300`,
-      `https://picsum.photos/seed/my_s4_${Date.now()}/300/300`,
-    ];
-    addStripToAlbum(event.id, mockPhotos, colors.pink);
-    Alert.alert('Thành công', 'Đã chụp dải 4 khung và đăng lên album chung!');
+    const booth = useBoothStore.getState();
+    booth.resetBooth();
+    booth.setFrameColor(event.backdropColor || colors.pink);
+    router.push('/booth/camera' as any);
   };
 
   return (
@@ -361,11 +403,14 @@ export default function GardenDetailScreen() {
             <View style={styles.coopStripFrame}>
               {event.sheetSlots.map((slot) => {
                 const isFilled = !!slot.photoUrl;
-                const isUserSlot = !isFilled && slot.index === 2;
+                const isUserSlot = !isFilled && slot.index === emptySlotIndices[0];
 
                 return (
-                  <View
+                  <Pressable
                     key={slot.index}
+                    onPress={() => {
+                      if (!isFilled) launchCoopCamera([slot.index]);
+                    }}
                     style={[
                       styles.coopSlotBox,
                       isUserSlot && styles.coopSlotBoxActive,
@@ -395,10 +440,10 @@ export default function GardenDetailScreen() {
                       </View>
                     ) : (
                       <View style={styles.coopEmptySlot}>
-                        <Text style={styles.coopEmptyText}>Ô trống</Text>
+                        <Text style={styles.coopEmptyText}>Chạm chụp ô {slot.index + 1}</Text>
                       </View>
                     )}
-                  </View>
+                  </Pressable>
                 );
               })}
             </View>
@@ -443,15 +488,21 @@ export default function GardenDetailScreen() {
       <View style={styles.bottomBar}>
         {isSharedMode ? (
           <PillButton
-            title="Chụp ô số 3"
+            title={
+              emptySlotIndices.length === 0
+                ? '🌿 Đăng dải Co-op lên Leafy'
+                : emptySlotIndices.length >= 2
+                ? `📸 Chụp Co-op ô ${emptySlotIndices[0] + 1} & ${emptySlotIndices[1] + 1}`
+                : `📸 Chụp nốt ô số ${emptySlotIndices[0] + 1}`
+            }
             onPress={handleShootSharedSlot}
-            variant="secondary"
-            textStyle={{ color: colors.lime }}
+            variant={emptySlotIndices.length === 0 ? 'primary' : 'secondary'}
+            textStyle={emptySlotIndices.length === 0 ? undefined : { color: colors.lime }}
             style={styles.actionBtn}
           />
         ) : (
           <PillButton
-            title="Chụp vào album"
+            title="📸 Chụp vào album"
             onPress={handleShootForAlbum}
             variant="primary"
             style={styles.actionBtn}

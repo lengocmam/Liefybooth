@@ -14,6 +14,8 @@ import { colors } from '../../core/theme/colors';
 import { theme } from '../../core/theme/theme';
 import { PillButton } from '../../core/components/PillButton';
 import { useGardenStore, GardenMode } from '../../features/garden/hooks/useGardenStore';
+import { useMomentsStore } from '../../features/moments/hooks/useMomentsStore';
+import { checkCanCreateCoopRoom } from '../../core/utils/rateLimiter';
 
 const BACKDROP_COLORS = [
   { id: 'pink', color: colors.pink, name: 'Hồng' },
@@ -25,7 +27,8 @@ const BACKDROP_COLORS = [
 export default function CreateGardenScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { createEvent } = useGardenStore();
+  const { events, createEvent } = useGardenStore();
+  const currentUserId = useMomentsStore((s) => s.currentUser?.id || 'me');
 
   const [name, setName] = useState('Sinh nhật Mai');
   const [date, setDate] = useState('20/10/2026');
@@ -36,6 +39,16 @@ export default function CreateGardenScreen() {
   const handleCreate = () => {
     if (!name.trim()) {
       Alert.alert('Chưa nhập tên', 'Vui lòng nhập tên sự kiện.');
+      return;
+    }
+
+    // Kiểm tra giới hạn số phòng đang mở (mặc định tối đa 3 phòng/người để giữ server mượt)
+    const myActiveRooms = events.filter(
+      (e) => e.status === 'active' && e.members[0]?.id === currentUserId
+    ).length;
+    const roomQuota = checkCanCreateCoopRoom(myActiveRooms);
+    if (!roomQuota.allowed) {
+      Alert.alert('Đã đạt giới hạn phòng mở 🤝', roomQuota.reason);
       return;
     }
 

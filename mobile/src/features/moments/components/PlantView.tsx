@@ -19,9 +19,10 @@ import { colors } from '../../../core/theme/colors';
 import { theme } from '../../../core/theme/theme';
 import { useMomentsStore } from '../hooks/useMomentsStore';
 import { playShutterSound } from '../../booth/services/soundService';
+import { selectOptimalPictureSize } from '../../../core/utils/imageQualityService';
 
-const CAPTURE_QUALITY = 0.85;
-const CAPTURE_RETRY_QUALITY = 0.78;
+const CAPTURE_QUALITY = 0.92;
+const CAPTURE_RETRY_QUALITY = 0.82;
 const CAPTURE_TIMEOUT_MS = 4500;
 
 interface PlantViewProps {
@@ -57,6 +58,7 @@ export const PlantView: React.FC<PlantViewProps> = ({
   const [facing, setFacing] = useState<'front' | 'back'>('front');
   const [flash, setFlash] = useState(false);
   const [zoomLevel, setZoomLevel] = useState<0 | 0.2>(0);
+  const [optimalPictureSize, setOptimalPictureSize] = useState<string | undefined>(undefined);
   const [isCapturing, setIsCapturing] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [sentToast, setSentToast] = useState(false);
@@ -84,6 +86,7 @@ export const PlantView: React.FC<PlantViewProps> = ({
     if (!shouldRenderCamera) {
       isCameraReadyRef.current = false;
     }
+    setOptimalPictureSize(undefined);
   }, [shouldRenderCamera, facing]);
 
   // Hiệu ứng nhấp nhô nhẹ cho icon kéo lên ▲ (chỉ chạy khi đang active màn hình camera)
@@ -134,6 +137,17 @@ export const PlantView: React.FC<PlantViewProps> = ({
 
   const handleCameraReady = useCallback(() => {
     isCameraReadyRef.current = true;
+    if (Platform.OS !== 'web' && cameraRef.current?.getAvailablePictureSizesAsync) {
+      cameraRef.current
+        .getAvailablePictureSizesAsync()
+        .then((sizes) => {
+          const best = selectOptimalPictureSize(sizes, '4:3');
+          if (best && isMountedRef.current) {
+            setOptimalPictureSize(best);
+          }
+        })
+        .catch(() => {});
+    }
   }, []);
 
   const handleCameraMountError = useCallback(() => {
@@ -244,7 +258,11 @@ export const PlantView: React.FC<PlantViewProps> = ({
     setIsSending(true);
     playShutterSound();
 
-    sendMoment(capturedPhotoUri, caption, { isMirrored: isPhotoMirrored });
+    const sent = sendMoment(capturedPhotoUri, caption, { isMirrored: isPhotoMirrored });
+    if (!sent) {
+      setIsSending(false);
+      return;
+    }
     setCaption('');
     setCapturedPhotoUri(null);
     setIsPhotoMirrored(false);
@@ -405,6 +423,8 @@ export const PlantView: React.FC<PlantViewProps> = ({
                   mirror={facing === 'front'}
                   animateShutter={false}
                   mode="picture"
+                  ratio="4:3"
+                  pictureSize={optimalPictureSize}
                   autofocus="off"
                   onCameraReady={handleCameraReady}
                   onMountError={handleCameraMountError}

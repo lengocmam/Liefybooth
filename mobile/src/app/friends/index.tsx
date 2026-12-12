@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   View,
   Text,
@@ -35,20 +35,55 @@ export default function FriendsScreen() {
     declineRequest,
     sendRequest,
     searchFriendsAndDirectory,
+    searchCloudUsers,
+    hydrateFriendshipsFromCloud,
     removeFriend,
     blockUser,
   } = useFriendsStore();
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [cloudSearchResults, setCloudSearchResults] = useState<ReturnType<typeof searchFriendsAndDirectory>>([]);
   const [showQrModal, setShowQrModal] = useState(false);
   const [copiedToast, setCopiedToast] = useState(false);
   const [selectedFriend, setSelectedFriend] = useState<FriendUser | null>(null);
 
-  // Kết quả tìm kiếm trực tiếp theo số điện thoại hoặc @username
+  // Đồng bộ danh sách bạn bè từ Supabase Cloud mỗi khi mở màn hình
+  useEffect(() => {
+    if (currentUser?.id) {
+      hydrateFriendshipsFromCloud(currentUser.id).catch(() => {});
+    }
+  }, [currentUser?.id, hydrateFriendshipsFromCloud]);
+
+  // Tìm kiếm người dùng thật trên Supabase (debounce nhẹ 250ms)
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (!q) {
+      setCloudSearchResults([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const res = await searchCloudUsers(q, currentUser?.id);
+      if (!cancelled) setCloudSearchResults(res);
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchQuery, currentUser?.id, searchCloudUsers]);
+
+  // Hợp nhất kết quả tìm kiếm cục bộ + Supabase Cloud
   const searchResults = useMemo(() => {
     if (!searchQuery.trim()) return [];
-    return searchFriendsAndDirectory(searchQuery);
-  }, [searchQuery, searchFriendsAndDirectory]);
+    const localRes = searchFriendsAndDirectory(searchQuery);
+    const mergedMap = new Map<string, (typeof localRes)[number]>();
+    cloudSearchResults.forEach((u) => mergedMap.set(u.username.toLowerCase(), u));
+    localRes.forEach((u) => {
+      const key = u.username.toLowerCase();
+      if (!mergedMap.has(key)) mergedMap.set(key, u);
+    });
+    return Array.from(mergedMap.values());
+  }, [searchQuery, searchFriendsAndDirectory, cloudSearchResults]);
 
   // Danh sách gợi ý từ danh bạ số điện thoại (chưa kết bạn)
   const contactSuggestions = useMemo(() => {

@@ -1,5 +1,8 @@
 import { create } from 'zustand';
 import { colors } from '../../../core/theme/colors';
+import { isSupabaseConfigured } from '../../../core/supabase/supabaseClient';
+import { supabaseService } from '../../../core/supabase/supabaseService';
+import { useMomentsStore } from '../../moments/hooks/useMomentsStore';
 
 export interface FriendUser {
   id: string;
@@ -46,6 +49,9 @@ interface FriendsState {
   removeFriend: (friendId: string) => void;
   blockUser: (userId: string) => void;
   unblockUser: (userId: string) => void;
+  isSyncingFriends: boolean;
+  hydrateFriendshipsFromCloud: (currentUserId: string) => Promise<void>;
+  searchCloudUsers: (query: string, excludeUserId?: string) => Promise<SearchResultUser[]>;
 }
 
 const INITIAL_FRIENDS: FriendUser[] = [
@@ -85,6 +91,87 @@ export const useFriendsStore = create<FriendsState>((set, get) => ({
   maxFriends: 20,
   blockedUsers: [],
   directoryUsers: DIRECTORY_USERS,
+  isSyncingFriends: false,
+
+  hydrateFriendshipsFromCloud: async (currentUserId) => {
+    if (!isSupabaseConfigured() || !currentUserId) return;
+    set({ isSyncingFriends: true });
+    try {
+      const rows = await supabaseService.fetchFriendships(currentUserId);
+      const nextFriends: FriendUser[] = [];
+      const nextRequests: FriendRequest[] = [];
+      const nextSent: string[] = [];
+
+      for (const row of rows) {
+        const isRequester = row.requester_id === currentUserId;
+        const other = isRequester ? row.addressee : row.requester;
+        if (!other) continue;
+
+        if (row.status === 'accepted') {
+          nextFriends.push({
+            id: other.id,
+            name: other.name,
+            username: other.username,
+            letter: other.avatar_letter || other.name?.[0]?.toUpperCase() || 'L',
+            color: other.avatar_color || colors.lime,
+            phone: other.phone,
+          });
+        } else if (row.status === 'pending' && !isRequester) {
+          nextRequests.push({
+            id: row.id,
+            name: other.name,
+            username: other.username,
+            letter: other.avatar_letter || other.name?.[0]?.toUpperCase() || 'L',
+            color: other.avatar_color || colors.pink,
+            sentAt: 'Mới đây',
+            phone: other.phone,
+          });
+        } else if (row.status === 'pending' && isRequester) {
+          nextSent.push(other.username);
+          if (other.phone) nextSent.push(other.phone);
+        }
+      }
+
+      if (rows.length > 0) {
+        set({
+          friends: nextFriends,
+          requests: nextRequests,
+          sentRequests: nextSent,
+        });
+        // Đồng bộ 1 nguồn sự thật duy nhất sang useMomentsStore
+        useMomentsStore.getState().setFriends(
+          nextFriends.map((f) => ({
+            id: f.id,
+            name: f.name,
+            username: f.username,
+            avatarLetter: f.letter,
+            avatarColor: f.color,
+          }))
+        );
+      }
+    } finally {
+      set({ isSyncingFriends: false });
+    }
+  },
+
+  searchCloudUsers: async (query, excludeUserId) => {
+    if (!isSupabaseConfigured()) {
+      return get().searchFriendsAndDirectory(query);
+    }
+    const cloudUsers = await supabaseService.searchProfiles(query, excludeUserId);
+    const { friends, sentRequests } = get();
+    return cloudUsers.map((u) => ({
+      id: u.id,
+      name: u.name,
+      username: u.username,
+      letter: u.avatarLetter,
+      color: u.avatarColor,
+      phone: u.phone || 'Chưa cập nhật',
+      isFriend: friends.some((f) => f.id === u.id),
+      hasPendingRequest:
+        sentRequests.includes(u.username) || (Boolean(u.phone) && sentRequests.includes(u.phone)),
+    }));
+  },
 
   acceptRequest: (requestId) => {
     const req = get().requests.find((r) => r.id === requestId);
@@ -103,16 +190,34 @@ export const useFriendsStore = create<FriendsState>((set, get) => ({
       phone: req.phone,
     };
 
+    const nextFriends = [newFriend, ...get().friends];
     set((state) => ({
-      friends: [newFriend, ...state.friends],
+      friends: nextFriends,
       requests: state.requests.filter((r) => r.id !== requestId),
     }));
+
+    useMomentsStore.getState().setFriends(
+      nextFriends.map((f) => ({
+        id: f.id,
+        name: f.name,
+        username: f.username,
+        avatarLetter: f.letter,
+        avatarColor: f.color,
+      }))
+    );
+
+    if (isSupabaseConfigured()) {
+      supabaseService.respondCloudFriendRequest(requestId, 'accepted').catch(() => {});
+    }
   },
 
   declineRequest: (requestId) => {
     set((state) => ({
       requests: state.requests.filter((r) => r.id !== requestId),
     }));
+    if (isSupabaseConfigured()) {
+      supabaseService.respondCloudFriendRequest(requestId, 'declined').catch(() => {});
+    }
   },
 
   sendRequest: (identifier) => {
@@ -137,6 +242,13 @@ export const useFriendsStore = create<FriendsState>((set, get) => ({
     set((state) => ({
       sentRequests: [...state.sentRequests, raw],
     }));
+
+    if (isSupabaseConfigured()) {
+      const myId = useMomentsStore.getState().currentUser?.id;
+      if (myId) {
+        supabaseService.sendCloudFriendRequest(myId, raw).catch(() => {});
+      }
+    }
 
     return true;
   },
@@ -195,9 +307,23 @@ export const useFriendsStore = create<FriendsState>((set, get) => ({
   },
 
   removeFriend: (friendId) => {
-    set((state) => ({
-      friends: state.friends.filter((f) => f.id !== friendId),
-    }));
+    const nextFriends = get().friends.filter((f) => f.id !== friendId);
+    set({ friends: nextFriends });
+    useMomentsStore.getState().setFriends(
+      nextFriends.map((f) => ({
+        id: f.id,
+        name: f.name,
+        username: f.username,
+        avatarLetter: f.letter,
+        avatarColor: f.color,
+      }))
+    );
+    if (isSupabaseConfigured()) {
+      const myId = useMomentsStore.getState().currentUser?.id;
+      if (myId) {
+        supabaseService.removeCloudFriendship(myId, friendId).catch(() => {});
+      }
+    }
   },
 
   blockUser: (userId) => {
