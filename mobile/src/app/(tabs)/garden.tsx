@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -7,27 +7,41 @@ import {
   Pressable,
   TextInput,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { colors } from '../../core/theme/colors';
 import { theme } from '../../core/theme/theme';
 import { useGardenStore, GardenItem } from '../../features/garden/hooks/useGardenStore';
+import { playShutterSound } from '../../features/booth/services/soundService';
 
 export default function GardenListScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const [joinCodeInput, setJoinCodeInput] = useState('');
-  const { events, joinEventByCode, setActiveEventId } = useGardenStore();
+  const [isJoining, setIsJoining] = useState(false);
+  const { events, joinEventByCodeAsync, hydrateCoopRoomsFromCloud, setActiveEventId } = useGardenStore();
 
-  const handleJoin = () => {
-    if (!joinCodeInput.trim()) return;
-    const found = joinEventByCode(joinCodeInput);
-    if (found) {
-      setJoinCodeInput('');
-      router.push(`/garden/${found.id}` as any);
-    } else {
-      Alert.alert('Không tìm thấy', 'Mã mời không chính xác hoặc đã hết hạn.');
+  useEffect(() => {
+    hydrateCoopRoomsFromCloud().catch(() => {});
+  }, [hydrateCoopRoomsFromCloud]);
+
+  const handleJoin = async () => {
+    const code = joinCodeInput.trim().toUpperCase();
+    if (!code || isJoining) return;
+    playShutterSound();
+    setIsJoining(true);
+    try {
+      const found = await joinEventByCodeAsync(code);
+      if (found) {
+        setJoinCodeInput('');
+        router.push(`/garden/${found.id}` as any);
+      } else {
+        Alert.alert('Không tìm thấy', 'Mã mời không chính xác hoặc phòng Co-op đã kết thúc.');
+      }
+    } finally {
+      setIsJoining(false);
     }
   };
 
@@ -72,12 +86,18 @@ export default function GardenListScreen() {
           />
           <Pressable
             onPress={handleJoin}
+            disabled={isJoining}
             style={({ pressed }) => [
               styles.joinButton,
+              isJoining && { opacity: 0.7 },
               { transform: [{ scale: pressed ? 0.95 : 1 }] },
             ]}
           >
-            <Text style={styles.joinButtonText}>Vào</Text>
+            {isJoining ? (
+              <ActivityIndicator size="small" color={colors.lime} />
+            ) : (
+              <Text style={styles.joinButtonText}>Vào</Text>
+            )}
           </Pressable>
         </View>
 

@@ -109,6 +109,7 @@ interface AuthState {
   loginWithEmail: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
   registerWithEmail: (email: string, password: string, name: string, username: string, avatarColor?: string) => Promise<{ success: boolean; error?: string }>;
   completeProfile: (name: string, username: string, avatarColor?: string) => AuthUser;
+  updateCurrentUser: (patch: { name?: string; username?: string; avatarColor?: string }) => Promise<void>;
   logout: () => Promise<void>;
   resetStep: () => void;
   decrementTimer: () => void;
@@ -531,6 +532,39 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
 
     return { success: true };
+  },
+
+  updateCurrentUser: async (patch) => {
+    const existing = get().currentUser;
+    if (!existing) return;
+
+    const nextName = patch.name?.trim() || existing.name;
+    const nextUsername = (patch.username?.trim().replace(/^@/, '') || existing.username).toLowerCase();
+    const nextColor = patch.avatarColor || existing.avatarColor;
+    const updatedUser: AuthUser = {
+      ...existing,
+      name: nextName,
+      username: nextUsername,
+      avatarColor: nextColor,
+      avatarLetter: nextName[0]?.toUpperCase() || existing.avatarLetter,
+    };
+
+    set((state) => ({
+      currentUser: updatedUser,
+      userDatabase: {
+        ...state.userDatabase,
+        [updatedUser.phone]: updatedUser,
+      },
+    }));
+
+    try {
+      if (get().rememberMe) {
+        await safeStorage.setItem(STORAGE_KEY_USER, JSON.stringify(updatedUser));
+      }
+      if (isSupabaseConfigured()) {
+        await supabaseService.upsertUserProfile(updatedUser);
+      }
+    } catch {}
   },
 
   logout: async () => {

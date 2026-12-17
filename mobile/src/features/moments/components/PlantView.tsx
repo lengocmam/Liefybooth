@@ -42,6 +42,7 @@ export const PlantView: React.FC<PlantViewProps> = ({
   const isCameraReadyRef = useRef(false);
   const isCapturingRef = useRef(false);
   const isMountedRef = useRef(true);
+  const sendTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Dùng selectors riêng biệt để tránh re-render CameraView khi state khác thay đổi
   const latestMoment = useMomentsStore((s) => s.moments[0]);
@@ -78,6 +79,10 @@ export const PlantView: React.FC<PlantViewProps> = ({
       isMountedRef.current = false;
       isCapturingRef.current = false;
       isCameraReadyRef.current = false;
+      if (sendTimerRef.current) {
+        clearTimeout(sendTimerRef.current);
+        sendTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -268,12 +273,14 @@ export const PlantView: React.FC<PlantViewProps> = ({
     setIsPhotoMirrored(false);
     setSentToast(true);
 
-    setTimeout(() => {
+    if (sendTimerRef.current) clearTimeout(sendTimerRef.current);
+    sendTimerRef.current = setTimeout(() => {
+      if (!isMountedRef.current) return;
       setSentToast(false);
       setIsSending(false);
       if (onOpenFeed) onOpenFeed();
       else setViewMode('pick');
-    }, 1200);
+    }, 1100);
   };
 
   const handlePickFromGallery = () => {
@@ -636,7 +643,16 @@ export const PlantView: React.FC<PlantViewProps> = ({
           })}
 
           {/* Nút Thêm bạn */}
-          <Pressable style={styles.recipientItem}>
+          <Pressable
+            onPress={() => {
+              playShutterSound();
+              router.push('/friends' as any);
+            }}
+            style={({ pressed }) => [
+              styles.recipientItem,
+              { transform: [{ scale: pressed ? 0.94 : 1 }] },
+            ]}
+          >
             <View style={styles.addFriendCircle}>
               <Text style={styles.addFriendPlus}>+</Text>
             </View>

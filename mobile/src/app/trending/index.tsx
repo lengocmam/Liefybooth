@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
   Pressable,
+  TextInput,
+  Alert,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -13,22 +15,66 @@ import { theme } from '../../core/theme/theme';
 import { PillButton } from '../../core/components/PillButton';
 import { useStudioStore, TrendingFrameItem } from '../../features/studio/hooks/useStudioStore';
 import { useBoothStore } from '../../features/booth/hooks/useBoothStore';
+import { playShutterSound } from '../../features/booth/services/soundService';
 
 type TimeFilter = 'week' | 'month' | 'newest';
+
+function parseUsesNumber(item: TrendingFrameItem): number {
+  if (typeof item.usesRaw === 'number') return item.usesRaw;
+  if (item.usesCount.toLowerCase().endsWith('k')) {
+    return Math.round(parseFloat(item.usesCount) * 1000);
+  }
+  return parseInt(item.usesCount.replace(/\D/g, ''), 10) || 0;
+}
 
 export default function TrendingScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
 
-  const { trendingFrames } = useStudioStore();
-  const { selectBackdrop, resetBooth } = useBoothStore();
+  const trendingFrames = useStudioStore((s) => s.trendingFrames);
+  const savedCustomFrames = useStudioStore((s) => s.savedCustomFrames);
+  const hydrateCommunityFrames = useStudioStore((s) => s.hydrateCommunityFrames);
+  const incrementTrendingUse = useStudioStore((s) => s.incrementTrendingUse);
+  const saveTrendingFrameToLibrary = useStudioStore((s) => s.saveTrendingFrameToLibrary);
+  const { selectBackdrop, resetBooth, setFrameColor, setPattern } = useBoothStore();
 
   const [activeFilter, setActiveFilter] = useState<TimeFilter>('week');
+  const [searchQuery, setSearchQuery] = useState('');
 
-  const heroFrame = trendingFrames.find((f) => f.isHero) || trendingFrames[0];
-  const listFrames = trendingFrames.filter((f) => !f.isHero);
+  useEffect(() => {
+    hydrateCommunityFrames().catch(() => {});
+  }, [hydrateCommunityFrames]);
+
+  // Lọc theo từ khóa và sắp xếp thực tế theo bộ lọc Tuần này / Tháng này / Mới nhất
+  const filteredFrames = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const base = q
+      ? trendingFrames.filter(
+          (f) =>
+            f.name.toLowerCase().includes(q) ||
+            f.authorName.toLowerCase().includes(q)
+        )
+      : [...trendingFrames];
+
+    if (activeFilter === 'newest') {
+      return [...base].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    }
+    if (activeFilter === 'month') {
+      return [...base].sort(
+        (a, b) =>
+          (parseInt(b.savesCount.replace(/\D/g, ''), 10) || 0) -
+          (parseInt(a.savesCount.replace(/\D/g, ''), 10) || 0)
+      );
+    }
+    return [...base].sort((a, b) => parseUsesNumber(b) - parseUsesNumber(a));
+  }, [trendingFrames, activeFilter, searchQuery]);
+
+  const heroFrame = filteredFrames[0] || trendingFrames[0];
+  const listFrames = filteredFrames.slice(1);
 
   const handleUseFrame = (frame: TrendingFrameItem) => {
+    playShutterSound();
+    incrementTrendingUse(frame.id);
     resetBooth();
     selectBackdrop({
       id: frame.id,
@@ -36,7 +82,20 @@ export default function TrendingScreen() {
       color: frame.backgroundColor,
       dateLabel: 'Hot 🔥',
     });
+    setFrameColor(frame.backgroundColor);
+    setPattern(frame.pattern && frame.pattern !== 'none' ? frame.pattern : 'solid');
     router.push('/booth/camera' as any);
+  };
+
+  const handleSaveFrame = (frame: TrendingFrameItem) => {
+    playShutterSound();
+    const saved = saveTrendingFrameToLibrary(frame);
+    Alert.alert(
+      saved ? 'Đã lưu vào Khung của tôi! ❤️' : 'Đã có trong thư viện',
+      saved
+        ? `"${frame.name}" đã được thêm vào danh sách khung DIY của bạn.`
+        : `Bạn đã lưu khung "${frame.name}" trước đó rồi.`
+    );
   };
 
   return (
@@ -79,6 +138,23 @@ export default function TrendingScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
+        {/* Thanh tìm kiếm nhanh khung cộng đồng */}
+        <View style={styles.searchBarBox}>
+          <Text style={{ fontSize: 14 }}>🔍</Text>
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Tìm tên khung hoặc tác giả..."
+            placeholderTextColor="#94A3B8"
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+          />
+          {searchQuery.length > 0 && (
+            <Pressable onPress={() => setSearchQuery('')} hitSlop={8}>
+              <Text style={{ color: '#94A3B8', fontWeight: '900' }}>✕</Text>
+            </Pressable>
+          )}
+        </View>
+
         {/* Time Filters Row */}
         <View style={styles.filtersRow}>
           <Pressable
@@ -186,12 +262,14 @@ export default function TrendingScreen() {
           <Text style={styles.leaderboardSectionTitle}>Bảng xếp hạng cộng đồng</Text>
 
           <View style={styles.leaderboardList}>
-            {listFrames.map((item, idx) => (
+            {listFrames.map((item, idx) => {
+              const isSaved = savedCustomFrames.some((f) => f.id === `saved_${item.id}`);
+              return (
               <React.Fragment key={item.id}>
                 <View style={styles.leaderboardRow}>
                   {/* Rank Number */}
                   <View style={styles.rankNumberBox}>
-                    <Text style={styles.rankNumberText}>{item.rank}</Text>
+                    <Text style={styles.rankNumberText}>{idx + 2}</Text>
                   </View>
 
                   {/* Thumbnail */}
@@ -202,30 +280,43 @@ export default function TrendingScreen() {
 
                   {/* Info */}
                   <View style={styles.itemInfo}>
-                    <Text style={styles.itemName}>{item.name}</Text>
+                    <Text style={styles.itemName} numberOfLines={1}>{item.name}</Text>
                     <View style={styles.itemMeta}>
                       <View style={[styles.avatarDot, { backgroundColor: item.authorColor }]}>
                         <Text style={styles.avatarDotText}>{item.authorLetter}</Text>
                       </View>
-                      <Text style={styles.itemAuthor}>{item.authorName}</Text>
-                      <Text style={styles.itemUses}>· {item.usesCount} dùng</Text>
+                      <Text style={styles.itemAuthor} numberOfLines={1}>{item.authorName}</Text>
+                      <Text style={styles.itemUses}>· {item.usesCount}</Text>
                     </View>
                   </View>
 
-                  {/* Action */}
-                  <Pressable
-                    onPress={() => handleUseFrame(item)}
-                    style={({ pressed }) => [
-                      styles.useSmallBtn,
-                      { transform: [{ scale: pressed ? 0.95 : 1 }] },
-                    ]}
-                  >
-                    <Text style={styles.useSmallBtnText}>Dùng</Text>
-                  </Pressable>
+                  {/* Save + Use Actions */}
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Pressable
+                      onPress={() => handleSaveFrame(item)}
+                      style={({ pressed }) => [
+                        styles.saveIconBtn,
+                        isSaved && styles.saveIconBtnActive,
+                        { transform: [{ scale: pressed ? 0.92 : 1 }] },
+                      ]}
+                    >
+                      <Text style={{ fontSize: 13 }}>{isSaved ? '❤️' : '🤍'}</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => handleUseFrame(item)}
+                      style={({ pressed }) => [
+                        styles.useSmallBtn,
+                        { transform: [{ scale: pressed ? 0.95 : 1 }] },
+                      ]}
+                    >
+                      <Text style={styles.useSmallBtnText}>Dùng</Text>
+                    </Pressable>
+                  </View>
                 </View>
                 {idx < listFrames.length - 1 && <View style={styles.leaderboardDivider} />}
               </React.Fragment>
-            ))}
+              );
+            })}
           </View>
         </View>
 
@@ -254,6 +345,38 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#0B3D2E', // Xanh rừng đặc trưng của Xu hướng
+  },
+  searchBarBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    marginBottom: 12,
+    gap: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
+  },
+  searchInput: {
+    flex: 1,
+    color: colors.white,
+    fontSize: 13,
+    fontWeight: '700',
+    paddingVertical: 0,
+  },
+  saveIconBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F3F4F6',
+    borderWidth: 1.5,
+    borderColor: colors.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  saveIconBtnActive: {
+    backgroundColor: '#FFE4EC',
   },
   header: {
     flexDirection: 'row',

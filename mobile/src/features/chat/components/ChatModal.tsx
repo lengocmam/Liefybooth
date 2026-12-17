@@ -61,14 +61,14 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     }
   }, [initialReplyMoment]);
 
-  // Tự động cuộn xuống đáy khi có tin nhắn mới
+  // Tự động cuộn xuống đáy khi có tin nhắn mới (kèm cleanup timer sạch)
   useEffect(() => {
-    if (activeChatFriendId) {
-      setTimeout(() => {
-        scrollViewRef.current?.scrollToEnd({ animated: true });
-      }, 150);
-    }
-  }, [messages, activeChatFriendId]);
+    if (!activeChatFriendId) return;
+    const timer = setTimeout(() => {
+      scrollViewRef.current?.scrollToEnd({ animated: true });
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [messages.length, activeChatFriendId]);
 
   // Tìm thông tin bạn bè đang trò chuyện
   const activeFriend = friends.find((f) => f.id === activeChatFriendId);
@@ -113,7 +113,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     <Modal visible={isChatModalOpen} animationType="slide" transparent>
       <View style={styles.modalBackdrop}>
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={styles.keyboardContainer}
         >
           <View

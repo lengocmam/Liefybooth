@@ -18,18 +18,43 @@ import { theme } from '../../core/theme/theme';
 import { PillButton } from '../../core/components/PillButton';
 import { useFriendsStore } from '../../features/friends/hooks/useFriendsStore';
 import { useMomentsStore, TEST_ACCOUNTS, UserAccount } from '../../features/moments/hooks/useMomentsStore';
-import { STUDIO_PRESETS } from '../../features/studio/hooks/useStudioStore';
+import { useStudioStore, STUDIO_PRESETS } from '../../features/studio/hooks/useStudioStore';
+import { useBoothStore } from '../../features/booth/hooks/useBoothStore';
 import { useAuthStore, formatPhoneNumber } from '../../features/auth/hooks/useAuthStore';
 import { isSupabaseConfigured } from '../../core/supabase/supabaseClient';
+import { supabaseService } from '../../core/supabase/supabaseService';
+import { checkCanPostMoment, getProductionLimits } from '../../core/utils/rateLimiter';
+import { MemoryCalendarModal } from '../../features/moments/components/MemoryCalendarModal';
+import { playShutterSound } from '../../features/booth/services/soundService';
+
+const AVATAR_COLOR_PALETTE = [
+  '#C8F135',
+  '#FF8FC7',
+  '#FFD93D',
+  '#6EC6FF',
+  '#7EE8B8',
+  '#FF7A3D',
+  '#C084FC',
+];
 
 export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { friends, requests, blockedUsers, unblockUser } = useFriendsStore();
-  const { moments, currentUser, switchAccount } = useMomentsStore();
+  const { friends, requests, blockedUsers, unblockUser, maxFriends } = useFriendsStore();
+  const { moments, currentUser, switchAccount, updateCurrentUserProfile } = useMomentsStore();
+  const savedCustomFrames = useStudioStore((s) => s.savedCustomFrames);
+  const isMirrored = useBoothStore((s) => s.isMirrored);
+  const soundEnabled = useBoothStore((s) => s.soundEnabled);
+  const toggleMirror = useBoothStore((s) => s.toggleMirror);
+  const toggleSound = useBoothStore((s) => s.toggleSound);
   const authCurrentUser = useAuthStore((s) => s.currentUser);
+  const updateAuthCurrentUser = useAuthStore((s) => s.updateCurrentUser);
   const logout = useAuthStore((s) => s.logout);
   const latestMoment = moments[0];
+
+  const myMomentsCount = moments.filter((m) => m.senderId === currentUser.id).length;
+  const dailyQuota = checkCanPostMoment(currentUser.id);
+  const dailyLimit = getProductionLimits().daily_moment_limit;
 
   const handleLogout = () => {
     Alert.alert(
@@ -55,27 +80,77 @@ export default function ProfileScreen() {
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showAccountSwitchModal, setShowAccountSwitchModal] = useState(false);
+  const [showEditProfileModal, setShowEditProfileModal] = useState(false);
+  const [showCalendarModal, setShowCalendarModal] = useState(false);
 
-  // Settings State
-  const [mirrorCamera, setMirrorCamera] = useState(true);
-  const [shutterSound, setShutterSound] = useState(true);
+  // Edit Profile form
+  const [editName, setEditName] = useState(currentUser.name);
+  const [editUsername, setEditUsername] = useState(currentUser.username);
+  const [editAvatarColor, setEditAvatarColor] = useState(currentUser.avatarColor);
+
+  // Notification toggles
   const [notifyMoments, setNotifyMoments] = useState(true);
   const [notifyInvites, setNotifyInvites] = useState(true);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
 
-  const handleDeleteAccount = () => {
+  const handleOpenEditProfile = () => {
+    playShutterSound();
+    setEditName(currentUser.name);
+    setEditUsername(currentUser.username);
+    setEditAvatarColor(currentUser.avatarColor);
+    setShowEditProfileModal(true);
+  };
+
+  const handleSaveProfile = async () => {
+    const cleanName = editName.trim();
+    const cleanUser = editUsername.trim().replace(/^@/, '').toLowerCase();
+    if (!cleanName || !cleanUser) {
+      Alert.alert('Thiếu thông tin', 'Vui lòng nhập đầy đủ Tên hiển thị và @username.');
+      return;
+    }
+    playShutterSound();
+    updateCurrentUserProfile({
+      name: cleanName,
+      username: cleanUser,
+      avatarColor: editAvatarColor,
+    });
+    await updateAuthCurrentUser({
+      name: cleanName,
+      username: cleanUser,
+      avatarColor: editAvatarColor,
+    });
+
+    // Đồng bộ hồ sơ lên Supabase Cloud nếu đang kết nối (kể cả khi chưa qua AuthStore)
+    if (isSupabaseConfigured() && !authCurrentUser) {
+      await supabaseService.upsertUserProfile({
+        id: currentUser.id,
+        phone: '0989999999',
+        name: cleanName,
+        username: cleanUser,
+        avatarLetter: cleanName[0]?.toUpperCase() || 'L',
+        avatarColor: editAvatarColor,
+        roleDescription: currentUser.roleDescription,
+      });
+    }
+    setShowEditProfileModal(false);
+    Alert.alert('Đã cập nhật hồ sơ ✨', `Hồ sơ "${cleanName}" (@${cleanUser}) đã được lưu!`);
+  };
+
+  const handleDeleteAccount = async () => {
     if (deleteConfirmText.trim().toLowerCase() !== 'xoa') {
       Alert.alert('Chưa chính xác', 'Vui lòng nhập chữ "XOA" để xác nhận xóa tài khoản vĩnh viễn.');
       return;
     }
+    setDeleteConfirmText('');
+    setShowDeleteModal(false);
+    await logout();
     Alert.alert(
       'Tài khoản đã được xóa',
-      'Toàn bộ ảnh, dữ liệu hồ sơ và liên kết bạn bè đã được xóa sạch theo quy định của Apple & Google.',
+      'Toàn bộ phiên đăng nhập, dữ liệu hồ sơ và liên kết cục bộ đã được dọn sạch theo quy định của Apple & Google.',
       [
         {
           text: 'OK',
           onPress: () => {
-            setShowDeleteModal(false);
             router.replace('/login' as any);
           },
         },
@@ -99,14 +174,14 @@ export default function ProfileScreen() {
 
         {/* User Card */}
         <View style={styles.profileCard}>
-          <View style={styles.avatarWrapper}>
+          <Pressable onPress={handleOpenEditProfile} style={styles.avatarWrapper}>
             <View style={[styles.avatarCircle, { backgroundColor: currentUser.avatarColor }]}>
               <Text style={styles.avatarLetter}>{currentUser.avatarLetter}</Text>
             </View>
             <View style={styles.editBadge}>
               <Text style={styles.editBadgeText}>✏️</Text>
             </View>
-          </View>
+          </Pressable>
           <Text style={styles.displayName}>{currentUser.name}</Text>
           <Text style={styles.username}>@{currentUser.username}</Text>
           <View style={styles.phoneBadge}>
@@ -115,10 +190,12 @@ export default function ProfileScreen() {
             </Text>
           </View>
 
-          {/* Cloud Sync Status Badge */}
+          {/* Cloud Sync & Daily Quota Badge */}
           <View style={styles.cloudSyncPill}>
             <Text style={styles.cloudSyncText}>
-              {isSupabaseConfigured() ? '☁️ Supabase Cloud · Đã sao lưu' : '💾 Lưu cục bộ · Ghi nhớ phiên'}
+              {isSupabaseConfigured()
+                ? `☁️ Supabase Cloud · Còn ${dailyQuota.remainingToday ?? dailyLimit}/${dailyLimit} lượt đăng hôm nay`
+                : `💾 Lưu cục bộ · Còn ${dailyQuota.remainingToday ?? dailyLimit}/${dailyLimit} lượt hôm nay`}
             </Text>
           </View>
 
@@ -134,7 +211,7 @@ export default function ProfileScreen() {
           </Pressable>
         </View>
 
-        {/* Stats Row */}
+        {/* Stats Row (100% số liệu thật) */}
         <View style={styles.statsRow}>
           <Pressable
             onPress={() => router.push('/friends' as any)}
@@ -143,14 +220,20 @@ export default function ProfileScreen() {
               { transform: [{ scale: pressed ? 0.97 : 1 }] },
             ]}
           >
-            <Text style={styles.statNumber}>{friends.length}/20</Text>
+            <Text style={styles.statNumber}>{friends.length}/{maxFriends}</Text>
             <Text style={styles.statLabel}>Bạn bè</Text>
           </Pressable>
 
-          <View style={styles.statCard}>
-            <Text style={styles.statNumber}>48</Text>
-            <Text style={styles.statLabel}>Ảnh đã gửi</Text>
-          </View>
+          <Pressable
+            onPress={() => setShowCalendarModal(true)}
+            style={({ pressed }) => [
+              styles.statCard,
+              { transform: [{ scale: pressed ? 0.97 : 1 }] },
+            ]}
+          >
+            <Text style={styles.statNumber}>{myMomentsCount}</Text>
+            <Text style={styles.statLabel}>Đã gửi</Text>
+          </Pressable>
 
           <Pressable
             onPress={() => router.push('/studio' as any)}
@@ -159,8 +242,8 @@ export default function ProfileScreen() {
               { transform: [{ scale: pressed ? 0.97 : 1 }] },
             ]}
           >
-            <Text style={styles.statNumber}>{STUDIO_PRESETS.length}</Text>
-            <Text style={styles.statLabel}>Khung mẫu</Text>
+            <Text style={styles.statNumber}>{savedCustomFrames.length + STUDIO_PRESETS.length}</Text>
+            <Text style={styles.statLabel}>Khung ảnh</Text>
           </Pressable>
         </View>
 
@@ -259,6 +342,66 @@ export default function ProfileScreen() {
 
           <View style={styles.menuDivider} />
 
+          {/* Phòng Co-op 2+2 (Garden) */}
+          <Pressable
+            onPress={() => {
+              playShutterSound();
+              router.push('/(tabs)/garden' as any);
+            }}
+            style={({ pressed }) => [
+              styles.menuItem,
+              { backgroundColor: pressed ? colors.darkSurfaceHighlight : colors.darkSurface },
+            ]}
+          >
+            <View style={styles.menuItemLeft}>
+              <Text style={styles.menuIcon}>🤝</Text>
+              <Text style={styles.menuLabel}>Phòng Co-op 2+2 & Album chung</Text>
+            </View>
+            <Text style={styles.menuArrow}>›</Text>
+          </Pressable>
+
+          <View style={styles.menuDivider} />
+
+          {/* Chợ Khung Xu Hướng */}
+          <Pressable
+            onPress={() => {
+              playShutterSound();
+              router.push('/trending' as any);
+            }}
+            style={({ pressed }) => [
+              styles.menuItem,
+              { backgroundColor: pressed ? colors.darkSurfaceHighlight : colors.darkSurface },
+            ]}
+          >
+            <View style={styles.menuItemLeft}>
+              <Text style={styles.menuIcon}>🔥</Text>
+              <Text style={styles.menuLabel}>Chợ Khung Xu Hướng</Text>
+            </View>
+            <Text style={styles.menuArrow}>›</Text>
+          </Pressable>
+
+          <View style={styles.menuDivider} />
+
+          {/* Lịch Kỷ Niệm */}
+          <Pressable
+            onPress={() => {
+              playShutterSound();
+              setShowCalendarModal(true);
+            }}
+            style={({ pressed }) => [
+              styles.menuItem,
+              { backgroundColor: pressed ? colors.darkSurfaceHighlight : colors.darkSurface },
+            ]}
+          >
+            <View style={styles.menuItemLeft}>
+              <Text style={styles.menuIcon}>📅</Text>
+              <Text style={styles.menuLabel}>Lịch Kỷ Niệm ({moments.length})</Text>
+            </View>
+            <Text style={styles.menuArrow}>›</Text>
+          </Pressable>
+
+          <View style={styles.menuDivider} />
+
           {/* Camera và thông báo */}
           <Pressable
             onPress={() => setShowSettingsModal(true)}
@@ -338,6 +481,76 @@ export default function ProfileScreen() {
       </ScrollView>
 
       {/* MODAL 1: Camera và Thông báo */}
+      <Modal visible={showEditProfileModal} animationType="slide" transparent>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>✏️ Sửa hồ sơ cá nhân</Text>
+              <Pressable onPress={() => setShowEditProfileModal(false)}>
+                <Text style={styles.modalClose}>✕</Text>
+              </Pressable>
+            </View>
+
+            <Text style={styles.settingDesc}>Tên hiển thị</Text>
+            <TextInput
+              style={[styles.deleteInput, { marginTop: 6, marginBottom: 12 }]}
+              value={editName}
+              onChangeText={setEditName}
+              placeholder="Nhập tên của bạn..."
+              maxLength={32}
+            />
+
+            <Text style={styles.settingDesc}>Tên người dùng (@username)</Text>
+            <TextInput
+              style={[styles.deleteInput, { marginTop: 6, marginBottom: 14 }]}
+              value={editUsername}
+              onChangeText={setEditUsername}
+              placeholder="ten_cua_ban"
+              autoCapitalize="none"
+              maxLength={24}
+            />
+
+            <Text style={styles.settingDesc}>Màu Avatar cá nhân</Text>
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 8, marginBottom: 20, flexWrap: 'wrap' }}>
+              {AVATAR_COLOR_PALETTE.map((c) => (
+                <Pressable
+                  key={c}
+                  onPress={() => setEditAvatarColor(c)}
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 17,
+                    backgroundColor: c,
+                    borderWidth: editAvatarColor === c ? 3 : 1.5,
+                    borderColor: editAvatarColor === c ? colors.white : colors.darkBorder,
+                  }}
+                />
+              ))}
+            </View>
+
+            <PillButton
+              title="Lưu hồ sơ ✨"
+              variant="primary"
+              onPress={handleSaveProfile}
+            />
+          </View>
+        </View>
+      </Modal>
+
+      <MemoryCalendarModal
+        visible={showCalendarModal}
+        moments={moments}
+        onClose={() => setShowCalendarModal(false)}
+        onSelectMoment={(momentId) => {
+          const idx = moments.findIndex((m) => m.id === momentId);
+          if (idx >= 0) {
+            useMomentsStore.getState().setActiveMomentIndex(idx);
+          }
+          useMomentsStore.getState().setViewMode('pick');
+          router.navigate('/(tabs)/moments' as any);
+        }}
+      />
+
       <Modal visible={showSettingsModal} animationType="slide" transparent>
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
@@ -351,11 +564,11 @@ export default function ProfileScreen() {
             <View style={styles.settingRow}>
               <View style={styles.settingInfo}>
                 <Text style={styles.settingName}>Lật gương camera trước</Text>
-                <Text style={styles.settingDesc}>Hiển thị ảnh giống như khi nhìn trong gương</Text>
+                <Text style={styles.settingDesc}>Đồng bộ trực tiếp với máy ảnh Photobooth</Text>
               </View>
               <Switch
-                value={mirrorCamera}
-                onValueChange={setMirrorCamera}
+                value={isMirrored}
+                onValueChange={toggleMirror}
                 trackColor={{ false: '#D1D5DB', true: colors.lime }}
                 thumbColor={colors.white}
               />
@@ -364,11 +577,11 @@ export default function ProfileScreen() {
             <View style={styles.settingRow}>
               <View style={styles.settingInfo}>
                 <Text style={styles.settingName}>Tiếng màn trập (tách)</Text>
-                <Text style={styles.settingDesc}>Âm thanh máy cơ khi chụp photobooth</Text>
+                <Text style={styles.settingDesc}>Âm thanh máy cơ & đếm ngược khi chụp</Text>
               </View>
               <Switch
-                value={shutterSound}
-                onValueChange={setShutterSound}
+                value={soundEnabled}
+                onValueChange={toggleSound}
                 trackColor={{ false: '#D1D5DB', true: colors.lime }}
                 thumbColor={colors.white}
               />

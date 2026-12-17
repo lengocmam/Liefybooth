@@ -74,6 +74,44 @@ export default function WidgetGuideScreen() {
     }
   };
 
+  const renderPatternOverlay = (pat?: string) => {
+    if (!pat || pat === 'solid' || pat === 'none') return null;
+    if (pat === 'dots') {
+      return (
+        <View style={[StyleSheet.absoluteFill, { opacity: 0.16, flexDirection: 'row', flexWrap: 'wrap', gap: 8, padding: 6, justifyContent: 'space-around' }]} pointerEvents="none">
+          {[...Array(16)].map((_, i) => (
+            <View key={i} style={{ width: 5, height: 5, borderRadius: 2.5, backgroundColor: '#000' }} />
+          ))}
+        </View>
+      );
+    }
+    if (pat === 'stripes') {
+      return (
+        <View style={[StyleSheet.absoluteFill, { opacity: 0.1, flexDirection: 'row', justifyContent: 'space-evenly' }]} pointerEvents="none">
+          {[...Array(8)].map((_, i) => (
+            <View key={i} style={{ width: 4, height: '100%', backgroundColor: '#000' }} />
+          ))}
+        </View>
+      );
+    }
+    const symMap: Record<string, string[]> = {
+      hearts: ['💖', '💕', '💗', '💖'],
+      stars: ['✨', '⭐', '✨', '⭐'],
+      sparkles: ['✦', '✧', '✦', '✧'],
+      cherries: ['🌸', '🌺', '🌸', '🌺'],
+      clover: ['🍀', '🌱', '🍀', '🌱'],
+    };
+    const symbols = symMap[pat];
+    if (!symbols) return null;
+    return (
+      <View style={[StyleSheet.absoluteFill, { opacity: 0.24, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-around', alignItems: 'center', padding: 6 }]} pointerEvents="none">
+        {symbols.map((s, i) => (
+          <Text key={i} style={{ fontSize: 12 }}>{s}</Text>
+        ))}
+      </View>
+    );
+  };
+
   return (
     <View
       style={[
@@ -176,6 +214,7 @@ export default function WidgetGuideScreen() {
                       currentMoment.edgeStyle === 'film_perforated' && styles.widgetFilmBorder,
                     ]}
                   >
+                    {renderPatternOverlay((currentMoment as any).pattern)}
                     <View style={styles.boothWidgetGrid}>
                       {(currentMoment.stripPhotos || [
                         'https://picsum.photos/seed/cut1/200/200',
@@ -232,6 +271,7 @@ export default function WidgetGuideScreen() {
                       currentMoment.edgeStyle === 'film_perforated' && styles.widgetFilmBorder,
                     ]}
                   >
+                    {renderPatternOverlay((currentMoment as any).pattern)}
                     {/* Hiệu ứng viền cuộn phim nếu có */}
                     {currentMoment.edgeStyle === 'film_perforated' && (
                       <>

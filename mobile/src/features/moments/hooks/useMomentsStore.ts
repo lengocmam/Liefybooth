@@ -131,6 +131,11 @@ interface MomentsState {
   // Tài khoản đang đăng nhập & tính năng chuyển đổi nhiều account cho tester
   currentUser: UserAccount;
   switchAccount: (accountId: string) => void;
+  updateCurrentUserProfile: (patch: {
+    name?: string;
+    username?: string;
+    avatarColor?: string;
+  }) => void;
 
   // Chế độ xem: 'plant' (Camera chụp gửi) hoặc 'pick' (Xem hộp ảnh)
   viewMode: 'plant' | 'pick';
@@ -346,6 +351,23 @@ export const useMomentsStore = create<MomentsState>((set, get) => ({
       isAllSelected: true,
     });
   },
+
+  updateCurrentUserProfile: (patch) =>
+    set((state) => {
+      const nextName = patch.name?.trim() || state.currentUser.name;
+      const nextUsername = (patch.username?.trim().replace(/^@/, '') || state.currentUser.username).toLowerCase();
+      const nextColor = patch.avatarColor || state.currentUser.avatarColor;
+      const nextLetter = nextName[0]?.toUpperCase() || state.currentUser.avatarLetter;
+      return {
+        currentUser: {
+          ...state.currentUser,
+          name: nextName,
+          username: nextUsername,
+          avatarColor: nextColor,
+          avatarLetter: nextLetter,
+        },
+      };
+    }),
 
   viewMode: 'plant',
   // Bỏ qua nếu giá trị không đổi để không phát thông báo re-render thừa

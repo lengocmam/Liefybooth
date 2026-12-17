@@ -8,6 +8,8 @@ import {
   TextInput,
   Alert,
   Modal,
+  Share,
+  Platform,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -121,8 +123,26 @@ export default function FriendsScreen() {
     }
   };
 
-  const handleShareLink = () => {
+  const handleShareLink = async () => {
     playShutterSound();
+    const uname = currentUser?.username || 'ten_ban';
+    const inviteLink = `leafybooth://add?u=${uname}`;
+    const shareMessage = `Kết bạn với mình trên LeafyBooth để chụp Photobooth & gửi ảnh lên Widget nhé 🌿📸\nLiên kết: ${inviteLink}\nHoặc tìm @${uname}`;
+
+    try {
+      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(inviteLink);
+      } else {
+        await Share.share({
+          title: 'Mời kết bạn LeafyBooth 🌿',
+          message: shareMessage,
+          url: inviteLink,
+        });
+      }
+    } catch {
+      // Người dùng hủy bảng chia sẻ
+    }
+
     setCopiedToast(true);
     setTimeout(() => setCopiedToast(false), 2500);
   };
@@ -452,10 +472,10 @@ export default function FriendsScreen() {
               Quét hoặc tìm số điện thoại để kết bạn với @{currentUser?.username || 'ten_ban'}
             </Text>
 
-            {/* QR Pattern thật quét được */}
+            {/* QR Pattern thật quét được (Deep Link mở thẳng app kết bạn) */}
             <View style={{ marginVertical: 14 }}>
               <QRCodeView
-                value={`https://leafybooth.app/u/${currentUser?.username || 'ten_ban'}`}
+                value={`leafybooth://add?u=${currentUser?.username || 'ten_ban'}`}
                 size={180}
                 centerEmoji="🌿"
               />

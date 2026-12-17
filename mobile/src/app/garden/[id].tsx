@@ -9,6 +9,8 @@ import {
   Alert,
   Modal,
   ActivityIndicator,
+  Share,
+  Platform,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -46,12 +48,41 @@ export default function GardenDetailScreen() {
 
   const isSharedMode = event?.mode === 'shared';
 
-  const handleShare = () => {
+  const handleShare = async () => {
+    const inviteLink = `leafybooth://coop/${event.joinCode}`;
+    const shareText = `Vào chụp Photobooth chung phòng "${event.name}" trên LeafyBooth với mình nhé 📸✨\nMã mời: ${event.joinCode}\nMở trực tiếp: ${inviteLink}`;
+
+    try {
+      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(shareText);
+      } else {
+        await Share.share({
+          title: `Phòng Co-op ${event.name} · LeafyBooth`,
+          message: shareText,
+          url: inviteLink,
+        });
+      }
+    } catch {
+      // Người dùng hủy bảng chia sẻ
+    }
+
     setCopiedToast(true);
     setTimeout(() => setCopiedToast(false), 2500);
   };
 
-  const handleCopyGuestLink = () => {
+  const handleCopyGuestLink = async () => {
+    const guestLink = `leafybooth://coop/${event.joinCode}`;
+    try {
+      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(guestLink);
+      } else {
+        await Share.share({
+          title: `Link khách mời ${event.name}`,
+          message: `Chụp ảnh cùng sự kiện "${event.name}" (Mã: ${event.joinCode}): ${guestLink}`,
+          url: guestLink,
+        });
+      }
+    } catch {}
     setGuestLinkToast(true);
     setTimeout(() => setGuestLinkToast(false), 2500);
   };

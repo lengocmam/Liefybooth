@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { colors } from '../../../core/theme/colors';
 import { leafyStorage } from '../../../core/utils/leafyStorage';
+import { isSupabaseConfigured } from '../../../core/supabase/supabaseClient';
+import { supabaseService } from '../../../core/supabase/supabaseService';
 
 export interface StudioDraft {
   frameName: string;
@@ -144,6 +146,9 @@ export interface TrendingFrameItem {
   bannerText: string;
   rank: number;
   isHero?: boolean;
+  pattern?: string;
+  usesRaw?: number;
+  createdAt?: number;
 }
 
 interface StudioState {
@@ -247,8 +252,17 @@ interface StudioState {
   setIsPublic: (isPublic: boolean) => void;
   resetStudio: () => void;
 
-  // Trending items
+  // Trending & Community Frame Hub
   trendingFrames: TrendingFrameItem[];
+  hydrateCommunityFrames: () => Promise<void>;
+  publishCurrentFrameToCommunity: (author: {
+    id: string;
+    name: string;
+    letter: string;
+    color: string;
+  }) => Promise<boolean>;
+  incrementTrendingUse: (frameId: string) => void;
+  saveTrendingFrameToLibrary: (frame: TrendingFrameItem) => boolean;
 }
 
 
@@ -2433,4 +2447,139 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }),
 
   trendingFrames: INITIAL_TRENDING,
+
+  hydrateCommunityFrames: async () => {
+    if (!isSupabaseConfigured()) return;
+    const cloudFrames = await supabaseService.fetchCommunityFrames(30);
+    if (cloudFrames.length === 0) return;
+
+    const mapped: TrendingFrameItem[] = cloudFrames.map((cf, idx) => ({
+      id: cf.id,
+      name: cf.name,
+      authorName: cf.author_name || 'Thành viên Leafy',
+      authorLetter: (cf.author_name || 'L')[0]?.toUpperCase() || 'L',
+      authorColor: cf.config?.authorColor || colors.lime,
+      usesCount: cf.uses_count >= 1000 ? `${(cf.uses_count / 1000).toFixed(1)}k` : String(cf.uses_count || 1),
+      savesCount: String(Math.max(1, Math.floor((cf.uses_count || 1) * 0.4))),
+      backgroundColor: cf.background_color || colors.pink,
+      borderColor: cf.config?.borderColor || colors.ink,
+      stickers: Array.isArray(cf.config?.stickers) ? cf.config.stickers : [],
+      bannerText: '',
+      rank: idx + 1,
+      isHero: idx === 0,
+      pattern: cf.pattern || 'solid',
+      usesRaw: cf.uses_count || 1,
+      createdAt: cf.created_at ? new Date(cf.created_at).getTime() : Date.now(),
+    }));
+
+    set((state) => {
+      const mergedMap = new Map<string, TrendingFrameItem>();
+      mapped.forEach((m) => mergedMap.set(m.id, m));
+      state.trendingFrames.forEach((local) => {
+        if (!mergedMap.has(local.id)) mergedMap.set(local.id, local);
+      });
+      const list = Array.from(mergedMap.values()).map((item, i) => ({
+        ...item,
+        rank: i + 1,
+        isHero: i === 0,
+      }));
+      return { trendingFrames: list };
+    });
+  },
+
+  publishCurrentFrameToCommunity: async (author) => {
+    const s = get();
+    const id = `comm_${Date.now()}`;
+    const newTrending: TrendingFrameItem = {
+      id,
+      name: s.frameName?.trim() || 'Khung DIY mới',
+      authorName: author.name || 'Bạn',
+      authorLetter: author.letter || 'B',
+      authorColor: author.color || colors.lime,
+      usesCount: '1',
+      savesCount: '1',
+      backgroundColor: s.backgroundColor || colors.pink,
+      borderColor: s.borderColor || colors.ink,
+      stickers: s.stickers.map((st) => st.emoji).slice(0, 4),
+      bannerText: '',
+      rank: 1,
+      isHero: false,
+      pattern: s.pattern || 'solid',
+      usesRaw: 1,
+      createdAt: Date.now(),
+    };
+
+    set((state) => ({
+      trendingFrames: [newTrending, ...state.trendingFrames].map((item, idx) => ({
+        ...item,
+        rank: idx + 1,
+      })),
+    }));
+
+    if (isSupabaseConfigured()) {
+      const res = await supabaseService.publishCommunityFrame({
+        id,
+        author_id: author.id,
+        author_name: author.name,
+        name: newTrending.name,
+        category: 'life4cuts',
+        background_color: newTrending.backgroundColor,
+        pattern: newTrending.pattern,
+        config: {
+          borderColor: newTrending.borderColor,
+          stickers: newTrending.stickers,
+          authorColor: author.color,
+        },
+        uses_count: 1,
+      });
+      return res.success;
+    }
+    return true;
+  },
+
+  incrementTrendingUse: (frameId) => {
+    set((state) => ({
+      trendingFrames: state.trendingFrames.map((item) => {
+        if (item.id !== frameId) return item;
+        const parsedRaw =
+          item.usesRaw ??
+          (item.usesCount.endsWith('k')
+            ? Math.round(parseFloat(item.usesCount) * 1000)
+            : parseInt(item.usesCount.replace(/\D/g, ''), 10) || 1);
+        const nextRaw = parsedRaw + 1;
+        return {
+          ...item,
+          usesRaw: nextRaw,
+          usesCount: nextRaw >= 1000 ? `${(nextRaw / 1000).toFixed(1)}k` : String(nextRaw),
+        };
+      }),
+    }));
+  },
+
+  saveTrendingFrameToLibrary: (frame) => {
+    const exists = get().savedCustomFrames.some((f) => f.id === `saved_${frame.id}`);
+    if (exists) return false;
+    const savedItem: SavedCustomFrame = {
+      id: `saved_${frame.id}`,
+      name: frame.name,
+      previewColor: frame.backgroundColor,
+      backgroundColor: frame.backgroundColor,
+      borderColor: frame.borderColor || colors.ink,
+      pattern: (frame.pattern as FramePattern) || 'solid',
+      frameLayout: 'strip_4',
+      frameEdgeStyle: 'classic',
+      sealStamp: 'none',
+      washiTapeStyle: 'none',
+      gradientTheme: 'none',
+      stickers: [],
+      stickersCount: frame.stickers.length,
+      textItems: [],
+      customText: '',
+      createdAt: Date.now(),
+    };
+    const next = [savedItem, ...get().savedCustomFrames];
+    leafyStorage.setObject('leafy_saved_frames', next);
+    set({ savedCustomFrames: next });
+    return true;
+  },
 }));

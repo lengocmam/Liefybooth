@@ -1268,6 +1268,19 @@ export default function FrameStudioScreen({ isTab = false }: { isTab?: boolean }
             ]
           : []),
         {
+          text: '🌐 Đăng lên Xu Hướng',
+          onPress: async () => {
+            const u = useMomentsStore.getState().currentUser;
+            await useStudioStore.getState().publishCurrentFrameToCommunity({
+              id: u?.id || 'me',
+              name: u?.name || 'Bạn',
+              letter: u?.avatarLetter || 'B',
+              color: u?.avatarColor || colors.lime,
+            });
+            Alert.alert('Đã đăng lên Xu Hướng! 🔥', `Khung "${saved.name}" đã xuất hiện trên Chợ Khung cộng đồng.`);
+          },
+        },
+        {
           text: 'Xem khung',
           onPress: () => {
             setTemplateTab('my_frames');

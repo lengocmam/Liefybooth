@@ -29,6 +29,8 @@ import { playShutterSound } from '../../booth/services/soundService';
 import { useChatStore } from '../../chat/hooks/useChatStore';
 import { ChatModal } from '../../chat/components/ChatModal';
 import { MemoryCalendarModal } from './MemoryCalendarModal';
+import { useBoothStore, StripFilter } from '../../booth/hooks/useBoothStore';
+import { exportStoryCard9x16 } from '../../../core/utils/stripExportService';
 
 const REACTION_BG_COLORS: Record<string, string> = {
   '❤️': colors.yellow,
@@ -75,9 +77,52 @@ export const PickView: React.FC<PickViewProps> = ({ onCloseFeed, pullDownPanResp
     pinToWidget,
     markSeen,
     setViewMode,
+    retrySyncMoment,
   } = useMomentsStore();
 
   const router = useRouter();
+
+  // Remix khung Photobooth 1 chạm từ ảnh của bạn bè -> mở thẳng Camera đúng màu & họa tiết
+  const handleRemixFrame = useCallback(
+    (moment: MomentItem) => {
+      playShutterSound();
+      const booth = useBoothStore.getState();
+      booth.resetBooth();
+      const bgColor = moment.frameColor || colors.pink;
+      booth.setFrameColor(bgColor);
+      booth.setPattern(moment.pattern || 'solid');
+      if (moment.layout === 'grid' || moment.layout === 'grid_4') {
+        booth.setLayout('grid');
+      }
+      if (
+        moment.filter === 'original' ||
+        moment.filter === 'haru_blue' ||
+        moment.filter === 'bw' ||
+        moment.filter === 'warm' ||
+        moment.filter === 'cool' ||
+        moment.filter === 'sakura'
+      ) {
+        booth.setFilter(moment.filter as StripFilter);
+      }
+      booth.setActiveCustomFrame({
+        id: `remix_${moment.id}`,
+        name: moment.frameName || `Remix từ ${moment.senderName}`,
+        color: bgColor,
+        edgeStyle: moment.edgeStyle || 'straight',
+        stickers: moment.stickers ? moment.stickers.map((s) => ({ ...s })) : [],
+        textItems: [],
+        customText: '',
+        frameLayout: moment.layout === 'grid' || moment.layout === 'grid_4' ? 'grid_4' : 'strip_4',
+        pattern: moment.pattern && moment.pattern !== 'solid' ? moment.pattern : undefined,
+        sealStamp: moment.sealStamp || 'none',
+        washiTapeStyle: moment.washiTapeStyle || 'none',
+        gradientTheme: moment.gradientTheme || 'none',
+      });
+      router.push('/booth/camera' as any);
+    },
+    [router]
+  );
+
   const [showMemoriesModal, setShowMemoriesModal] = useState(false);
   const [showCalendarModal, setShowCalendarModal] = useState(false);
   const [showFriendFilterModal, setShowFriendFilterModal] = useState(false);
@@ -1029,6 +1074,19 @@ export const PickView: React.FC<PickViewProps> = ({ onCloseFeed, pullDownPanResp
               <Text style={styles.locketPhotoActionPillIcon}>🔍</Text>
             </Pressable>
 
+            {(moment.frameColor || (moment.stripPhotos && moment.stripPhotos.length > 1)) && (
+              <Pressable
+                onPress={() => handleRemixFrame(moment)}
+                hitSlop={10}
+                style={({ pressed }) => [
+                  styles.locketPhotoActionPill,
+                  { transform: [{ scale: pressed ? 0.9 : 1 }] },
+                ]}
+              >
+                <Text style={styles.locketPhotoActionPillIcon}>🪄</Text>
+              </Pressable>
+            )}
+
             <Pressable
               onPress={() => handleSaveMomentToGallery(moment)}
               hitSlop={10}
@@ -1083,6 +1141,28 @@ export const PickView: React.FC<PickViewProps> = ({ onCloseFeed, pullDownPanResp
           <Text style={styles.locketSenderTime}>
             {formatLeafyDate(moment.timestamp, moment.timeAgo)}
           </Text>
+          {moment.syncStatus === 'uploading' && (
+            <Text style={{ fontSize: 10, color: '#94A3B8', fontWeight: '800', marginLeft: 4 }}>
+              ☁️ Đang gửi...
+            </Text>
+          )}
+          {moment.syncStatus === 'failed' && (
+            <Pressable
+              onPress={() => {
+                playShutterSound();
+                retrySyncMoment(moment.id);
+              }}
+              style={{
+                marginLeft: 6,
+                backgroundColor: 'rgba(239, 68, 68, 0.2)',
+                borderRadius: 8,
+                paddingHorizontal: 6,
+                paddingVertical: 2,
+              }}
+            >
+              <Text style={{ fontSize: 10, color: '#FCA5A5', fontWeight: '900' }}>⚠️ Thử lại</Text>
+            </Pressable>
+          )}
         </View>
 
         {/* 2.5 THANH GỢI Ý CÂU TRẢ LỜI NHANH 1 CHẠM (QUICK REPLY CHIPS) */}
@@ -2086,6 +2166,61 @@ export const PickView: React.FC<PickViewProps> = ({ onCloseFeed, pullDownPanResp
                 </View>
                 <Text style={styles.actionSheetItemArrow}>➔</Text>
               </Pressable>
+
+              {/* Remix khung Photobooth 1 chạm */}
+              {currentMoment && (currentMoment.frameColor || (currentMoment.stripPhotos && currentMoment.stripPhotos.length > 1)) && (
+                <Pressable
+                  onPress={() => {
+                    setShowActionSheet(false);
+                    handleRemixFrame(currentMoment);
+                  }}
+                  style={({ pressed }) => [
+                    styles.actionSheetItem,
+                    { transform: [{ scale: pressed ? 0.97 : 1 }] },
+                  ]}
+                >
+                  <View style={[styles.actionSheetIconBox, { backgroundColor: 'rgba(244, 114, 182, 0.18)' }]}>
+                    <Text style={{ fontSize: 20 }}>🪄</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.actionSheetItemTitle}>Chụp theo khung này (Remix)</Text>
+                    <Text style={styles.actionSheetItemDesc}>Dùng ngay màu khung & họa tiết này để chụp</Text>
+                  </View>
+                  <Text style={styles.actionSheetItemArrow}>➔</Text>
+                </Pressable>
+              )}
+
+              {/* Xuất thẻ Story 9:16 */}
+              {currentMoment && currentMoment.stripPhotos && currentMoment.stripPhotos.length > 1 && (
+                <Pressable
+                  onPress={async () => {
+                    setShowActionSheet(false);
+                    playShutterSound();
+                    await exportStoryCard9x16({
+                      photos: currentMoment.stripPhotos || [currentMoment.photoUrl],
+                      frameColor: currentMoment.frameColor || '#FF8FC7',
+                      pattern: currentMoment.pattern,
+                      caption: currentMoment.caption,
+                      authorName: currentMoment.senderName,
+                    });
+                    setToastMessage('📲 Đã xuất ảnh Story 9:16!');
+                    setTimeout(() => setToastMessage(null), 2200);
+                  }}
+                  style={({ pressed }) => [
+                    styles.actionSheetItem,
+                    { transform: [{ scale: pressed ? 0.97 : 1 }] },
+                  ]}
+                >
+                  <View style={[styles.actionSheetIconBox, { backgroundColor: 'rgba(200, 241, 53, 0.18)' }]}>
+                    <Text style={{ fontSize: 20 }}>📲</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.actionSheetItemTitle}>Xuất ảnh Story 9:16</Text>
+                    <Text style={styles.actionSheetItemDesc}>Tạo thẻ dọc đẹp để đăng TikTok / IG Story</Text>
+                  </View>
+                  <Text style={styles.actionSheetItemArrow}>➔</Text>
+                </Pressable>
+              )}
 
               {/* Ghim lên Widget chính */}
               <Pressable
