@@ -16,12 +16,14 @@ import {
   Platform,
   Share,
 } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
 import * as MediaLibrary from 'expo-media-library';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 const CARD_WIDTH = Math.min(SCREEN_WIDTH - 24, 380);
 import { colors } from '../../../core/theme/colors';
 import { theme } from '../../../core/theme/theme';
+import { RN_MOTION_SPRINGS } from '../../../core/theme/motion';
 import { useRouter } from 'expo-router';
 import { REACTION_ICONS } from '../../../core/constants';
 import { useMomentsStore, MomentItem, TEST_ACCOUNTS, UserAccount } from '../hooks/useMomentsStore';
@@ -454,9 +456,7 @@ export const PickView: React.FC<PickViewProps> = ({ onCloseFeed, pullDownPanResp
               panAnim.setValue(220);
               Animated.spring(panAnim, {
                 toValue: 0,
-                friction: 7,
-                tension: 70,
-                useNativeDriver: true,
+                ...RN_MOTION_SPRINGS.smooth,
               }).start(() => {
                 isSwipingRef.current = false;
               });
@@ -473,20 +473,16 @@ export const PickView: React.FC<PickViewProps> = ({ onCloseFeed, pullDownPanResp
               panAnim.setValue(-220);
               Animated.spring(panAnim, {
                 toValue: 0,
-                friction: 7,
-                tension: 70,
-                useNativeDriver: true,
+                ...RN_MOTION_SPRINGS.smooth,
               }).start(() => {
                 isSwipingRef.current = false;
               });
             });
           } else {
-            // Nhả tay nhưng chưa đủ lực -> lò xo đàn hồi về tâm
+            // Nhả tay nhưng chưa đủ lực -> lò xo đàn hồi về tâm chuẩn Motion
             Animated.spring(panAnim, {
               toValue: 0,
-              friction: 6,
-              tension: 70,
-              useNativeDriver: true,
+              ...RN_MOTION_SPRINGS.snappy,
             }).start();
           }
         },
@@ -727,10 +723,13 @@ export const PickView: React.FC<PickViewProps> = ({ onCloseFeed, pullDownPanResp
           <View style={styles.photoboothGridPhotos}>
             {photos.map((imgUri, pIdx) => (
               <View key={pIdx} style={styles.photoboothGridSlot}>
-                <Image
+                <ExpoImage
                   source={{ uri: imgUri || 'https://picsum.photos/seed/leafy_slot/400/400' }}
                   style={[styles.photoboothMiniImg, getFilterImgStyle()]}
-                  resizeMode="cover"
+                  contentFit="cover"
+                  cachePolicy="memory-disk"
+                  recyclingKey={`${momentItem.id}_g_${pIdx}`}
+                  transition={80}
                 />
                 {renderFilterOverlay()}
               </View>
@@ -928,10 +927,13 @@ export const PickView: React.FC<PickViewProps> = ({ onCloseFeed, pullDownPanResp
           <View style={styles.photoboothVerticalCol}>
             {photos.map((imgUri, pIdx) => (
               <View key={pIdx} style={styles.photoboothVerticalSlot}>
-                <Image
+                <ExpoImage
                   source={{ uri: imgUri || 'https://picsum.photos/seed/leafy_slot/400/400' }}
                   style={[styles.photoboothMiniImg, getFilterImgStyle()]}
-                  resizeMode="cover"
+                  contentFit="cover"
+                  cachePolicy="memory-disk"
+                  recyclingKey={`${momentItem.id}_v_${pIdx}`}
+                  transition={80}
                 />
                 {renderFilterOverlay()}
               </View>
@@ -1047,13 +1049,16 @@ export const PickView: React.FC<PickViewProps> = ({ onCloseFeed, pullDownPanResp
             </View>
           ) : (
             <View style={styles.locketSinglePhotoSlot}>
-              <Image
+              <ExpoImage
                 source={{ uri: moment.photoUrl }}
                 style={[
                   styles.locketSinglePhotoImg,
                   moment.isMirrored && { transform: [{ scaleX: -1 }] },
                 ]}
-                resizeMode="cover"
+                contentFit="cover"
+                cachePolicy="memory-disk"
+                recyclingKey={moment.id}
+                transition={100}
               />
             </View>
           )}
@@ -1414,6 +1419,10 @@ export const PickView: React.FC<PickViewProps> = ({ onCloseFeed, pullDownPanResp
               snapToInterval={reelHeight > 0 ? reelHeight : undefined}
               snapToAlignment="start"
               decelerationRate="fast"
+              initialNumToRender={2}
+              maxToRenderPerBatch={2}
+              windowSize={3}
+              removeClippedSubviews={Platform.OS === 'android'}
               onMomentumScrollEnd={(e) => {
                 if (reelHeight > 0) {
                   const newIdx = Math.round(e.nativeEvent.contentOffset.y / reelHeight);

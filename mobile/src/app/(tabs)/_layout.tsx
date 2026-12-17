@@ -1,9 +1,11 @@
 import React from 'react';
 import { Tabs } from 'expo-router';
-import { View, Text, StyleSheet, Pressable } from 'react-native';
+import { View, Text, StyleSheet } from 'react-native';
+import Animated, { LinearTransition, FadeIn } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../../core/theme/colors';
 import { theme } from '../../core/theme/theme';
+import { MotionPressable } from '../../core/components/MotionPrimitives';
 import { useMomentsStore } from '../../features/moments/hooks/useMomentsStore';
 
 interface CustomTabBarProps {
@@ -59,23 +61,33 @@ function StickerPopTabBar({ state, descriptors, navigation, navigateToTab, emitt
           };
 
           return (
-            <Pressable
+            <Animated.View
               key={route.key}
-              onPress={onPress}
-              style={[
-                styles.tabItem,
-                isFocused && styles.tabItemActive,
-              ]}
+              layout={LinearTransition.springify().damping(22).stiffness(320)}
             >
-              <Text style={[styles.tabIcon, isFocused && styles.tabIconActive]}>
-                {config.icon}
-              </Text>
-              {isFocused ? (
-                <Text style={styles.tabLabelActive} numberOfLines={1}>
-                  {config.label}
+              <MotionPressable
+                onPress={onPress}
+                pressScale={0.92}
+                bouncy
+                style={[
+                  styles.tabItem,
+                  isFocused && styles.tabItemActive,
+                ]}
+              >
+                <Text style={[styles.tabIcon, isFocused && styles.tabIconActive]}>
+                  {config.icon}
                 </Text>
-              ) : null}
-            </Pressable>
+                {isFocused ? (
+                  <Animated.Text
+                    entering={FadeIn.duration(160)}
+                    style={styles.tabLabelActive}
+                    numberOfLines={1}
+                  >
+                    {config.label}
+                  </Animated.Text>
+                ) : null}
+              </MotionPressable>
+            </Animated.View>
           );
         })}
       </View>

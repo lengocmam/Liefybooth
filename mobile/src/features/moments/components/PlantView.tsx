@@ -17,6 +17,7 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useRouter } from 'expo-router';
 import { colors } from '../../../core/theme/colors';
 import { theme } from '../../../core/theme/theme';
+import { MotionPop, MotionPressable } from '../../../core/components/MotionPrimitives';
 import { useMomentsStore } from '../hooks/useMomentsStore';
 import { playShutterSound } from '../../booth/services/soundService';
 import { selectOptimalPictureSize } from '../../../core/utils/imageQualityService';
@@ -373,7 +374,7 @@ export const PlantView: React.FC<PlantViewProps> = ({
       >
         <View style={styles.viewfinder}>
           {capturedPhotoUri ? (
-            <>
+            <MotionPop triggerKey={capturedPhotoUri} fromScale={0.95} style={{ flex: 1 }}>
               {/* Ảnh vừa chụp hiển thị tĩnh để người dùng xem trước và duyệt */}
               <ExpoImage
                 source={{ uri: capturedPhotoUri }}
@@ -413,7 +414,7 @@ export const PlantView: React.FC<PlantViewProps> = ({
                   maxLength={80}
                 />
               </View>
-            </>
+            </MotionPop>
           ) : (
             <>
               {shouldRenderCamera ? (
@@ -525,18 +526,17 @@ export const PlantView: React.FC<PlantViewProps> = ({
             <Text style={styles.reviewRetakeIcon}>↺</Text>
           </Pressable>
 
-          {/* Nút Duyệt & Đăng lên Widget Locket ✓ */}
-          <Pressable
+          {/* Nút Duyệt & Đăng lên Widget Locket ✓ (Spring 120fps) */}
+          <MotionPressable
             onPress={handleApproveAndSend}
             disabled={isSending}
-            style={({ pressed }) => [
-              styles.reviewApproveBtn,
-              { transform: [{ scale: pressed ? 0.95 : 1 }] },
-            ]}
+            pressScale={0.94}
+            bouncy
+            style={styles.reviewApproveBtn}
           >
             <Text style={styles.reviewApproveIcon}>✓</Text>
             <Text style={styles.reviewApproveText}>Đăng</Text>
-          </Pressable>
+          </MotionPressable>
         </View>
       ) : (
         <View style={styles.shutterRow}>
@@ -554,18 +554,19 @@ export const PlantView: React.FC<PlantViewProps> = ({
             </View>
           </Pressable>
 
-          {/* Nút chụp to tròn chính giữa */}
-          <Pressable
+          {/* Nút chụp to tròn chính giữa (Spring 120fps chuẩn Motion) */}
+          <MotionPressable
             onPress={handleCapturePhoto}
             disabled={isSending || isCapturing}
-            style={({ pressed }) => [
+            pressScale={0.89}
+            bouncy
+            style={[
               styles.shutterOuterRing,
               isCapturing && { opacity: 0.7 },
-              { transform: [{ scale: pressed ? 0.92 : 1 }] },
             ]}
           >
             <View style={styles.shutterInnerButton} />
-          </Pressable>
+          </MotionPressable>
 
           {/* Nút Đổi camera */}
           <Pressable

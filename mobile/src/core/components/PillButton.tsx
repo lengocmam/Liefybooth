@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Pressable,
   Text,
   StyleSheet,
   ViewStyle,
@@ -10,6 +9,7 @@ import {
 } from 'react-native';
 import { colors } from '../theme/colors';
 import { theme } from '../theme/theme';
+import { MotionPressable } from './MotionPrimitives';
 
 export type PillButtonVariant = 'primary' | 'secondary' | 'white' | 'outline';
 
@@ -57,15 +57,14 @@ export const PillButton: React.FC<PillButtonProps> = ({
   };
 
   return (
-    <Pressable
+    <MotionPressable
       onPress={onPress}
       disabled={disabled || loading}
-      style={({ pressed }) => [
+      pressScale={0.96}
+      style={[
         styles.base,
         {
           backgroundColor: getBackgroundColor(),
-          transform: [{ translateY: pressed ? 2 : 0 }, { translateX: pressed ? 2 : 0 }],
-          shadowOffset: pressed ? { width: 2, height: 2 } : { width: 4, height: 4 },
           opacity: disabled ? 0.6 : 1,
         },
         style,
@@ -81,7 +80,7 @@ export const PillButton: React.FC<PillButtonProps> = ({
           </Text>
         </View>
       )}
-    </Pressable>
+    </MotionPressable>
   );
 };
 

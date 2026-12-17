@@ -33,6 +33,7 @@ import { useStudioStore } from '../../features/studio/hooks/useStudioStore';
 import { useGardenStore } from '../../features/garden/hooks/useGardenStore';
 import { POSE_COLLECTIONS } from '../../features/booth/constants/poseGuides';
 import { selectOptimalPictureSize } from '../../core/utils/imageQualityService';
+import { MotionPop, MotionPressable } from '../../core/components/MotionPrimitives';
 
 const CAPTURE_QUALITY = 0.92;
 const CAPTURE_RETRY_QUALITY = 0.82;
@@ -1045,12 +1046,14 @@ export default function BoothCameraScreen() {
             style={[styles.flashOverlay, { opacity: flashAnim }]}
           />
 
-          {/* Số đếm ngược to tròn ở giữa */}
+          {/* Số đếm ngược to tròn ở giữa — Pop-in đàn hồi mỗi nhịp đếm chuẩn Motion */}
           {countdown !== null && (
-            <View style={styles.countdownContainer}>
-              <View style={styles.countdownCircle}>
-                <Text style={styles.countdownNumber}>{countdown}</Text>
-              </View>
+            <View style={styles.countdownContainer} pointerEvents="none">
+              <MotionPop triggerKey={countdown} fromScale={0.55}>
+                <View style={styles.countdownCircle}>
+                  <Text style={styles.countdownNumber}>{countdown}</Text>
+                </View>
+              </MotionPop>
             </View>
           )}
 
@@ -1149,14 +1152,15 @@ export default function BoothCameraScreen() {
             <Text style={styles.sideDeckBtnIcon}>↺</Text>
           </Pressable>
 
-          {/* NÚT CHỤP / QUAY CHÍNH TO TRÒN NỔI BẬT: BIỂU TƯỢNG ĐẲNG CẤP, KHÔNG CHỮ RƯỜM RÀ */}
-          <Pressable
+          {/* NÚT CHỤP / QUAY CHÍNH TO TRÒN NỔI BẬT: PHẢN HỒI VẬT LÝ SPRING 120FPS */}
+          <MotionPressable
             onPress={handleShutterPress}
             disabled={isShooting}
-            style={({ pressed }) => [
+            pressScale={0.9}
+            bouncy
+            style={[
               styles.heroShutterOuter,
               isRecordingVideo && styles.heroShutterOuterRecording,
-              { transform: [{ scale: pressed ? 0.96 : 1 }] },
             ]}
           >
             <View style={[styles.heroShutterInner, isRecordingVideo && styles.heroShutterInnerRecording]}>
@@ -1176,7 +1180,7 @@ export default function BoothCameraScreen() {
                   : '📸'}
               </Text>
             </View>
-          </Pressable>
+          </MotionPressable>
 
           {/* Nút Lật camera trước / sau */}
           <Pressable

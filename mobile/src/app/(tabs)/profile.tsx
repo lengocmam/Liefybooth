@@ -11,11 +11,13 @@ import {
   Alert,
   Image,
 } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { colors } from '../../core/theme/colors';
 import { theme } from '../../core/theme/theme';
 import { PillButton } from '../../core/components/PillButton';
+import { MotionFadeIn, MotionPressable } from '../../core/components/MotionPrimitives';
 import { useFriendsStore } from '../../features/friends/hooks/useFriendsStore';
 import { useMomentsStore, TEST_ACCOUNTS, UserAccount } from '../../features/moments/hooks/useMomentsStore';
 import { useStudioStore, STUDIO_PRESETS } from '../../features/studio/hooks/useStudioStore';
@@ -248,6 +250,7 @@ export default function ProfileScreen() {
         </View>
 
         {/* Widget Live Card Promo */}
+        <MotionFadeIn delay={60} offsetY={14}>
         <View style={styles.widgetBanner}>
           <View style={styles.widgetBannerHeader}>
             <Text style={styles.widgetBannerIcon}>📱</Text>
@@ -261,15 +264,13 @@ export default function ProfileScreen() {
 
           {/* Mini live widget simulation inside profile */}
           {latestMoment && (
-            <Pressable
+            <MotionPressable
               onPress={() => {
                 useMomentsStore.getState().setViewMode('pick');
                 router.push('/(tabs)/moments' as any);
               }}
-              style={({ pressed }) => [
-                styles.profileWidgetCard,
-                { transform: [{ scale: pressed ? 0.97 : 1 }] },
-              ]}
+              pressScale={0.96}
+              style={styles.profileWidgetCard}
             >
               <View style={styles.profileWidgetInner}>
                 {latestMoment.stripPhotos && latestMoment.stripPhotos.length > 1 ? (
@@ -281,19 +282,24 @@ export default function ProfileScreen() {
                   >
                     <View style={styles.profileMiniGrid}>
                       {latestMoment.stripPhotos.slice(0, 4).map((pUrl, idx) => (
-                        <Image
+                        <ExpoImage
                           key={idx}
                           source={{ uri: pUrl }}
                           style={styles.profileMiniCell}
-                          resizeMode="cover"
+                          contentFit="cover"
+                          cachePolicy="memory-disk"
+                          transition={0}
                         />
                       ))}
                     </View>
                   </View>
                 ) : (
-                  <Image
+                  <ExpoImage
                     source={{ uri: latestMoment.photoUrl }}
                     style={styles.profileWidgetImg}
+                    contentFit="cover"
+                    cachePolicy="memory-disk"
+                    transition={0}
                   />
                 )}
                 <View style={styles.profileWidgetInfo}>
@@ -302,19 +308,18 @@ export default function ProfileScreen() {
                   <Text style={styles.profileWidgetActionHint}>Chạm để xem trên Bức tường Leafy 🌿 →</Text>
                 </View>
               </View>
-            </Pressable>
+            </MotionPressable>
           )}
 
-          <Pressable
+          <MotionPressable
             onPress={() => router.push('/widget-guide' as any)}
-            style={({ pressed }) => [
-              styles.widgetButton,
-              { transform: [{ scale: pressed ? 0.96 : 1 }] },
-            ]}
+            pressScale={0.96}
+            style={styles.widgetButton}
           >
             <Text style={styles.widgetButtonText}>Xem hướng dẫn cài đặt widget →</Text>
-          </Pressable>
+          </MotionPressable>
         </View>
+        </MotionFadeIn>
 
         {/* Settings Menu List */}
         <View style={styles.menuContainer}>

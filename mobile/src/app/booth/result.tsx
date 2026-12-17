@@ -20,6 +20,8 @@ import { useRouter } from 'expo-router';
 import * as MediaLibrary from 'expo-media-library';
 import { colors } from '../../core/theme/colors';
 import { theme } from '../../core/theme/theme';
+import { RN_MOTION_SPRINGS } from '../../core/theme/motion';
+import { MotionPop, MotionPressable } from '../../core/components/MotionPrimitives';
 import { exportStripToImage, exportStoryCard9x16 } from '../../core/utils/stripExportService';
 import { DEFAULT_BACKDROPS } from '../../core/constants';
 import { useBoothStore, StripFilter } from '../../features/booth/hooks/useBoothStore';
@@ -145,17 +147,15 @@ export default function BoothResultScreen() {
       Vibration.vibrate([0, 40, 80, 40]);
     } catch (_) {}
 
-    // Dải ảnh trượt ra từ khe in
+    // Dải ảnh trượt ra từ khe in theo vật lý lò xo Motion smooth
     Animated.parallel([
       Animated.spring(printAnim, {
         toValue: 0,
-        tension: 50,
-        friction: 8,
-        useNativeDriver: true,
+        ...RN_MOTION_SPRINGS.smooth,
       }),
       Animated.timing(printOpacity, {
         toValue: 1,
-        duration: 350,
+        duration: 320,
         useNativeDriver: true,
       }),
     ]).start();
@@ -916,21 +916,26 @@ export default function BoothResultScreen() {
                 },
               ]}
             >
-              <View ref={stripCaptureRef} collapsable={false}>
-                {twinStripMode ? (
-                  <View style={styles.twinStripsContainer}>
-                    {renderSingleStrip(1)}
-                    <View style={styles.twinCutDivider}>
-                      <Text style={styles.twinCutIcon}>✂️</Text>
-                      <View style={styles.twinDashedLine} />
-                      <Text style={styles.twinCutIcon}>✂️</Text>
+              <MotionPop
+                triggerKey={`${effectiveBgColor}_${effectivePattern || 'solid'}_${layout}_${twinStripMode ? '2' : '1'}`}
+                fromScale={0.965}
+              >
+                <View ref={stripCaptureRef} collapsable={false}>
+                  {twinStripMode ? (
+                    <View style={styles.twinStripsContainer}>
+                      {renderSingleStrip(1)}
+                      <View style={styles.twinCutDivider}>
+                        <Text style={styles.twinCutIcon}>✂️</Text>
+                        <View style={styles.twinDashedLine} />
+                        <Text style={styles.twinCutIcon}>✂️</Text>
+                      </View>
+                      {renderSingleStrip(2)}
                     </View>
-                    {renderSingleStrip(2)}
-                  </View>
-                ) : (
-                  renderSingleStrip(1)
-                )}
-              </View>
+                  ) : (
+                    renderSingleStrip(1)
+                  )}
+                </View>
+              </MotionPop>
             </Animated.View>
 
             {/* Thanh chọn Khung & Nền Photobooth trực tiếp */}
@@ -1127,9 +1132,11 @@ export default function BoothResultScreen() {
                     effectivePattern === pat.id ||
                     (pat.id === 'solid' && (!effectivePattern || effectivePattern === 'none' || effectivePattern === 'solid'));
                   return (
-                    <Pressable
+                    <MotionPressable
                       key={pat.id}
                       onPress={() => handleSelectPattern(pat.id)}
+                      pressScale={0.93}
+                      bouncy
                       style={[
                         styles.patternChip,
                         isSelected && styles.patternChipActive,
@@ -1144,7 +1151,7 @@ export default function BoothResultScreen() {
                       >
                         {pat.label}
                       </Text>
-                    </Pressable>
+                    </MotionPressable>
                   );
                 })}
               </ScrollView>
@@ -1158,12 +1165,13 @@ export default function BoothResultScreen() {
                 contentContainerStyle={styles.filtersScroll}
               >
                 {BOOTH_FILTERS.map((fItem) => (
-                  <Pressable
+                  <MotionPressable
                     key={fItem.id}
                     onPress={() => {
                       playShutterSound();
                       setFilter(fItem.id);
                     }}
+                    pressScale={0.93}
                     style={[
                       styles.filterPill,
                       filter === fItem.id && styles.filterPillActive,
@@ -1173,7 +1181,7 @@ export default function BoothResultScreen() {
                     <Text style={[styles.filterPillLabel, filter === fItem.id && styles.filterPillLabelActive]}>
                       {fItem.label}
                     </Text>
-                  </Pressable>
+                  </MotionPressable>
                 ))}
               </ScrollView>
             </View>
@@ -1192,19 +1200,18 @@ export default function BoothResultScreen() {
 
       {/* 3. DOCK ĐIỀU KHIỂN NỔI DƯỚI ĐÁY: GỌN GÀNG, SANG TRỌNG, 1 CHẠM */}
       <View style={styles.floatingActionDock}>
-        {/* Nút Hero chính: Treo lên Widget */}
-        <Pressable
+        {/* Nút Hero chính: Treo lên Widget (Spring 120fps) */}
+        <MotionPressable
           onPress={handleSendToLeafy}
           disabled={isSendingToLeafy}
-          style={({ pressed }) => [
-            styles.dockHeroBtn,
-            { transform: [{ scale: pressed ? 0.98 : 1 }] },
-          ]}
+          pressScale={0.93}
+          bouncy
+          style={styles.dockHeroBtn}
         >
           <Text style={styles.dockHeroBtnIcon}>
             {isSendingToLeafy ? '⏳' : (viewMode === 'video' ? '🎬' : '🚀')}
           </Text>
-        </Pressable>
+        </MotionPressable>
 
         {/* Nút Ký tên hoặc Soi nét */}
         {viewMode === 'strip' ? (

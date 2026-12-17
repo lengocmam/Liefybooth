@@ -11,6 +11,7 @@ import { useIsFocused } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../../core/theme/colors';
 import { theme } from '../../core/theme/theme';
+import { RN_MOTION_SPRINGS } from '../../core/theme/motion';
 import { useMomentsStore } from '../../features/moments/hooks/useMomentsStore';
 import { PlantView } from '../../features/moments/components/PlantView';
 import { PickView } from '../../features/moments/components/PickView';
@@ -48,9 +49,7 @@ export default function MomentsScreen() {
       sheetY.stopAnimation();
       Animated.spring(sheetY, {
         toValue: open ? 0 : SCREEN_HEIGHT,
-        friction: 8,
-        tension: 65,
-        useNativeDriver: true,
+        ...RN_MOTION_SPRINGS.smooth,
       }).start();
     },
     [sheetY]
@@ -118,15 +117,29 @@ export default function MomentsScreen() {
     })
   ).current;
 
+  // Hiệu ứng chiều sâu Parallax iOS cho lớp camera nền khi kéo mở Feed PickView (100% Native Driver)
+  const baseLayerScale = sheetY.interpolate({
+    inputRange: [0, SCREEN_HEIGHT],
+    outputRange: [0.94, 1],
+    extrapolate: 'clamp',
+  });
+  const baseLayerOpacity = sheetY.interpolate({
+    inputRange: [0, SCREEN_HEIGHT * 0.65, SCREEN_HEIGHT],
+    outputRange: [0.68, 0.92, 1],
+    extrapolate: 'clamp',
+  });
+
   return (
     <View style={styles.container}>
-      {/* 1. LỚP ĐÁY LIÊN TỤC: CAMERA CHỤP GỬI (PLANTVIEW) KHÔNG BỊ UNMOUNT */}
-      <View
+      {/* 1. LỚP ĐÁY LIÊN TỤC: CAMERA CHỤP GỬI (PLANTVIEW) VỚI HIỆU ỨNG CHIỀU SÂU PARALLAX */}
+      <Animated.View
         style={[
           styles.baseLayer,
           {
             paddingTop: Math.max(insets.top, 14),
             paddingBottom: insets.bottom + 76, // Khoảng trống cho floating tab bar
+            opacity: baseLayerOpacity,
+            transform: [{ scale: baseLayerScale }],
           },
         ]}
       >
@@ -135,7 +148,7 @@ export default function MomentsScreen() {
           pullUpPanResponder={pullUpPanResponder}
           isCameraActive={isPlantCameraActive}
         />
-      </View>
+      </Animated.View>
 
       {/* 2. LỚP TRƯỢT KÉO LÊN: BỨC TƯỜNG ẢNH LEAFY (PICKVIEW) */}
       <Animated.View

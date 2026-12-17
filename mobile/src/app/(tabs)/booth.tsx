@@ -12,6 +12,7 @@ import { colors } from '../../core/theme/colors';
 import { theme } from '../../core/theme/theme';
 import { DEFAULT_BACKDROPS } from '../../core/constants';
 import { PillButton } from '../../core/components/PillButton';
+import { MotionFadeIn, MotionPressable } from '../../core/components/MotionPrimitives';
 import { useBoothStore, BackdropItem } from '../../features/booth/hooks/useBoothStore';
 import { useStudioStore } from '../../features/studio/hooks/useStudioStore';
 
@@ -127,14 +128,13 @@ export default function BoothScreen() {
           </View>
         )}
 
-        {/* Featured Card (Halloween) */}
-        <Pressable
-          onPress={() => handleStartShooting(featuredBackdrop)}
-          style={({ pressed }) => [
-            styles.featuredCard,
-            { transform: [{ scale: pressed ? 0.98 : 1 }] },
-          ]}
-        >
+        {/* Featured Card (Halloween) — Xuất hiện mượt MotionFadeIn */}
+        <MotionFadeIn delay={40} offsetY={16}>
+          <MotionPressable
+            onPress={() => handleStartShooting(featuredBackdrop)}
+            pressScale={0.97}
+            style={styles.featuredCard}
+          >
           <View style={styles.featuredLeft}>
             <View style={styles.nearDatePill}>
               <Text style={styles.nearDateText}>Gần dịp · {featuredBackdrop.dateLabel}</Text>
@@ -158,30 +158,31 @@ export default function BoothScreen() {
               ))}
             </View>
           </View>
-        </Pressable>
+          </MotionPressable>
+        </MotionFadeIn>
 
         {/* Banner Tự Tạo Khung Độc Lạ */}
-        <Pressable
-          onPress={() => router.push('/studio' as any)}
-          style={({ pressed }) => [
-            styles.diyFrameBanner,
-            { transform: [{ scale: pressed ? 0.98 : 1 }] },
-          ]}
-        >
-          <View style={styles.diyBannerIconBox}>
-            <Text style={{ fontSize: 24 }}>🎨</Text>
-          </View>
-          <View style={{ flex: 1 }}>
-            <View style={styles.diyBannerBadge}>
-              <Text style={styles.diyBannerBadgeText}>180+ STICKER · 6 FONT CHỮ</Text>
+        <MotionFadeIn delay={110} offsetY={14}>
+          <MotionPressable
+            onPress={() => router.push('/studio' as any)}
+            pressScale={0.97}
+            style={styles.diyFrameBanner}
+          >
+            <View style={styles.diyBannerIconBox}>
+              <Text style={{ fontSize: 24 }}>🎨</Text>
             </View>
-            <Text style={styles.diyBannerTitle}>Tự Thiết Kế Khung Độc Lạ</Text>
-            <Text style={styles.diyBannerDesc}>
-              Khung vé xem phim, camcorder 1998 REC, viền lượn sóng bánh kem
-            </Text>
-          </View>
-          <Text style={styles.diyBannerArrow}>➔</Text>
-        </Pressable>
+            <View style={{ flex: 1 }}>
+              <View style={styles.diyBannerBadge}>
+                <Text style={styles.diyBannerBadgeText}>180+ STICKER · 6 FONT CHỮ</Text>
+              </View>
+              <Text style={styles.diyBannerTitle}>Tự Thiết Kế Khung Độc Lạ</Text>
+              <Text style={styles.diyBannerDesc}>
+                Khung vé xem phim, camcorder 1998 REC, viền lượn sóng bánh kem
+              </Text>
+            </View>
+            <Text style={styles.diyBannerArrow}>➔</Text>
+          </MotionPressable>
+        </MotionFadeIn>
 
         {/* Section: Khung Tự Thiết Kế (nếu có) */}
         {savedCustomFrames && savedCustomFrames.length > 0 && (
